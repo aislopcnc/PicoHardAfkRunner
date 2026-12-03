@@ -17,7 +17,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.3"
+CURRENT_VERSION = "1.0.4"
 GITHUB_RAW_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/main.py" # <--- CHANGE THIS
 
 if getattr(sys, 'frozen', False):
@@ -447,10 +447,15 @@ class App(tk.Tk):
 
         btn_frame = tk.Frame(self, bg="#2b2b2b")
         btn_frame.pack(pady=5)
+        
         self.start_btn = ttk.Button(btn_frame, text="Start Bot", command=self.start_bot)
-        self.start_btn.pack(side="left", padx=10)
+        self.start_btn.pack(side="left", padx=5)
+        
         self.stop_btn = ttk.Button(btn_frame, text="Stop Bot", command=self.stop_bot, state="disabled")
-        self.stop_btn.pack(side="left", padx=10)
+        self.stop_btn.pack(side="left", padx=5)
+        
+        self.update_btn = ttk.Button(btn_frame, text="Check for Updates", command=self.manual_update_check)
+        self.update_btn.pack(side="left", padx=5)
 
         self.log_box = tk.Text(self, height=10, bg="#1e1e1e", fg="#00ff00", font=("Consolas", 9), state="disabled")
         self.log_box.pack(padx=20, pady=10, fill="both", expand=True)
@@ -468,7 +473,7 @@ class App(tk.Tk):
 
     def check_for_updates(self):
         time.sleep(1800)
-        while True:
+        while not self.pending_update:
             try:
                 req = urllib.request.Request(GITHUB_RAW_URL, headers={'User-Agent': 'Mozilla/5.0'})
                 with urllib.request.urlopen(req, timeout=10) as response:
@@ -482,8 +487,42 @@ class App(tk.Tk):
                         self.pending_update = True
                         break 
             except Exception as e:
-                self.ui_callback("log", f"[!] Update check failed: {e}")
+                self.ui_callback("log", f"[!] Auto-update check failed: {e}")
             time.sleep(1800)
+
+    def manual_update_check(self):
+        self.update_btn.config(state="disabled")
+        self.ui_callback("log", "[*] Manually checking for updates...")
+        threading.Thread(target=self._do_manual_update_check, daemon=True).start()
+
+    def _do_manual_update_check(self):
+        try:
+            req = urllib.request.Request(GITHUB_RAW_URL, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                remote_code = response.read().decode('utf-8')
+            
+            match = re.search(r'CURRENT_VERSION\s*=\s*"([^"]+)"', remote_code)
+            if match:
+                remote_version = match.group(1)
+                if remote_version != CURRENT_VERSION:
+                    self.ui_callback("log", f"[*] Update found: {remote_version}.")
+                    self.pending_update = True
+                    
+                    if self.bot_thread and self.bot_thread.running:
+                        self.ui_callback("log", "[*] Bot is running. Update will apply when in lobby.")
+                    else:
+                        self.ui_callback("log", "[*] Applying update and restarting...")
+                        self.after(0, self.destroy)
+                        os.execl(sys.executable, sys.executable, *sys.argv)
+                else:
+                    self.ui_callback("log", "[*] Software is up to date.")
+            else:
+                self.ui_callback("log", "[!] Could not parse version from remote code.")
+        except Exception as e:
+            self.ui_callback("log", f"[!] Manual update check failed: {e}")
+        finally:
+            if self.winfo_exists():
+                self.after(0, lambda: self.update_btn.config(state="normal"))
 
     def open_picker(self):
         self.withdraw() 
