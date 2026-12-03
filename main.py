@@ -17,8 +17,12 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.4"
-GITHUB_RAW_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/main.py" # <--- CHANGE THIS
+CURRENT_VERSION = "1.0.5"
+
+try:
+    GITHUB_RAW_URL = LOADER_URL
+except NameError:
+    GITHUB_RAW_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/main.py"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -462,10 +466,8 @@ class App(tk.Tk):
 
         self.load_config()
         
-        # Start update checker thread
         threading.Thread(target=self.check_for_updates, daemon=True).start()
         
-        # F8 Hotkey
         try:
             keyboard.add_hotkey('f8', self.stop_bot)
         except Exception as e:
