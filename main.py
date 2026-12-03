@@ -4,6 +4,7 @@ import threading
 import time
 import sys
 import os
+import ctypes
 import cv2
 import numpy as np
 import mss
@@ -15,7 +16,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.2.8"
+CURRENT_VERSION = "1.2.9"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -33,6 +34,12 @@ GRACE_PERIOD = 15.0
 STUCK_TIMEOUT = 180
 MATCH_LEAVE_AFTER = 8 * 60
 LEAVE_ATTEMPT_INTERVAL = 15.0
+
+# force physical pixels for GetCursorPos — matches mss capture coords
+try:
+    ctypes.windll.user32.SetProcessDPIAware()
+except Exception:
+    pass
 
 class State(Enum):
     UNKNOWN = 0
@@ -178,9 +185,7 @@ class FortniteBot(threading.Thread):
                         if match:
                             cx, cy, conf = match
                             self.log(f"  [lobby] Clicking Play at ({cx}, {cy})")
-                            self.pico.moveTo(cx, cy)
-                            time.sleep(0.15)
-                            self.pico.click()
+                            self.click_at(cx, cy)
                             self.last_click_time = time.time()
                             self.games_played += 1
                             self.app.ui_callback("games", self.games_played)
@@ -207,9 +212,7 @@ class FortniteBot(threading.Thread):
                             cx, cy, conf = match
                             self.log(f"  [results] Clicking Return to Lobby")
                             self.send_discord_alert("💀 **Match Over**\nResults screen loaded.", frame)
-                            self.pico.moveTo(cx, cy)
-                            time.sleep(0.15)
-                            self.pico.click()
+                            self.click_at(cx, cy)
                             self.last_click_time = time.time()
 
                 elif self.state == State.ERROR:
@@ -218,9 +221,7 @@ class FortniteBot(threading.Thread):
                         if match:
                             cx, cy, conf = match
                             self.log(f"  [error] Clicking Error Dismiss")
-                            self.pico.moveTo(cx, cy)
-                            time.sleep(0.15)
-                            self.pico.click()
+                            self.click_at(cx, cy)
                             time.sleep(2.0)
                             self.last_click_time = time.time()
 
@@ -248,12 +249,10 @@ class FortniteBot(threading.Thread):
         self.app.ui_callback("enable_ui")
 
     def leave_match(self):
-        # 1. open pause menu with Esc
         self.log("  [leave] pressing ESC")
         self.pico.press("esc")
         time.sleep(1.8)
 
-        # 2. click the hamburger icon
         frame = self.screen.grab()
         if self.hamburger_x > 0 and self.hamburger_y > 0 and self.check_hamburger(frame):
             self.log(f"  [leave] clicking hamburger at ({self.hamburger_x}, {self.hamburger_y})")
@@ -263,7 +262,6 @@ class FortniteBot(threading.Thread):
             self.log("  [leave] hamburger icon not visible after ESC")
             return
 
-        # 3. click Return to Lobby — leaves directly, no confirmation
         frame = self.screen.grab()
         if self.leave_x > 0 and self.leave_y > 0 and self.check_leave_button(frame):
             self.log(f"  [leave] clicking Return to Lobby at ({self.leave_x}, {self.leave_y})")
@@ -382,7 +380,8 @@ class FortniteBot(threading.Thread):
             time.sleep(random.uniform(0.5, 1.2))
             self.pico.mouseUp()
 
-        if self.pico.virtual_x < 200 or self.pico.virtual_x > 2359 or self.pico.virtual_y < 200 or self.pico.virtual_y > 879:
+        cx, cy = self.pico._cursor_pos()
+        if cx < 200 or cx > 2359 or cy < 200 or cy > 879:
             self.pico.moveTo(1279, 539)
 
     def load_templates(self, path):
@@ -431,20 +430,30 @@ class FortniteBot(threading.Thread):
         return self._pixel_matches(screen_bgr, self.leave_x, self.leave_y, self.leave_color, tolerance)
 
 
+# ── Pico HID ────────────────────────────────────────────────────────
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
 class PicoHID:
     def __init__(self, port):
         self.ser = serial.Serial(port, 115200, timeout=1)
         time.sleep(2)
-        self.virtual_x = 0
-        self.virtual_y = 0
-        self._send({"type": "mouse_move", "x": -9999, "y": -9999})
-        time.sleep(0.5)
+        self.ser.reset_input_buffer()
+        self._lock = threading.Lock()
 
     def _send(self, cmd):
         try:
-            self.ser.write((json.dumps(cmd) + '\n').encode())
+            with self._lock:
+                self.ser.write((json.dumps(cmd) + '\n').encode())
+                self.ser.flush()
         except Exception:
             pass
+
+    def _cursor_pos(self):
+        pt = _POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        return pt.x, pt.y
 
     def keyDown(self, key): self._send({"type": "key", "key": key, "action": "down"})
     def keyUp(self, key): self._send({"type": "key", "key": key, "action": "up"})
@@ -455,54 +464,27 @@ class PicoHID:
 
     def moveRel(self, x, y):
         self._send({"type": "mouse_move", "x": int(x), "y": int(y)})
-        self.virtual_x += int(x)
-        self.virtual_y += int(y)
 
     def moveTo(self, target_x, target_y):
-        self._send({"type": "mouse_move", "x": -9999, "y": -9999})
-        time.sleep(0.1)
-        self.virtual_x = 0
-        self.virtual_y = 0
+        tx = int(target_x)
+        ty = int(target_y)
 
-        dx = target_x
-        dy = target_y
-        distance = max(abs(dx), abs(dy))
-        if distance < 10:
-            self.moveRel(dx, dy)
-            return
+        for _ in range(3):
+            cx, cy = self._cursor_pos()
+            dx = tx - cx
+            dy = ty - cy
+            if abs(dx) <= 2 and abs(dy) <= 2:
+                return
 
-        steps = max(1, int(distance / 15))
-        step_x = dx / steps
-        step_y = dy / steps
-        current_x = 0.0
-        current_y = 0.0
-
-        jitter_intensity = random.choice([0, 0, 1.0, 2.5, 4.0])
-
-        for _ in range(steps):
-            if jitter_intensity > 0:
-                jitter_x = random.uniform(-jitter_intensity, jitter_intensity)
-                jitter_y = random.uniform(-jitter_intensity, jitter_intensity)
-            else:
-                jitter_x, jitter_y = 0, 0
-
-            next_x = current_x + step_x + jitter_x
-            next_y = current_y + step_y + jitter_y
-
-            move_x = int(next_x - self.virtual_x)
-            move_y = int(next_y - self.virtual_y)
-
-            if move_x != 0 or move_y != 0:
-                self.moveRel(move_x, move_y)
-
-            current_x = next_x
-            current_y = next_y
-            time.sleep(random.uniform(0.005, 0.015))
-
-        final_dx = int(target_x - self.virtual_x)
-        final_dy = int(target_y - self.virtual_y)
-        if final_dx != 0 or final_dy != 0:
-            self.moveRel(final_dx, final_dy)
+            # firmware clamps each move to ±127, so chunk the delta
+            while dx != 0 or dy != 0:
+                sx = max(-127, min(127, dx))
+                sy = max(-127, min(127, dy))
+                self._send({"type": "mouse_move", "x": sx, "y": sy})
+                dx -= sx
+                dy -= sy
+                time.sleep(random.uniform(0.003, 0.010))
+            time.sleep(0.02)
 
     def close(self):
         try:
@@ -511,6 +493,7 @@ class PicoHID:
             pass
 
 
+# ── Screen ──────────────────────────────────────────────────────────
 class Screen:
     def __init__(self):
         self.sct = mss.MSS()
@@ -522,6 +505,7 @@ class Screen:
         return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
 
+# ── Pixel picker ────────────────────────────────────────────────────
 class CoordinatePicker(tk.Toplevel):
     def __init__(self, parent, callback, grab_color=True, hint="Click the target pixel"):
         super().__init__(parent)
@@ -581,6 +565,7 @@ class CoordinatePicker(tk.Toplevel):
             pass
 
 
+# ── GUI ─────────────────────────────────────────────────────────────
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -618,7 +603,6 @@ class App(tk.Tk):
         coords = tk.Frame(self, bg="#2b2b2b")
         coords.pack(pady=10, fill="x", padx=20)
 
-        # health
         hr = tk.Frame(coords, bg="#2b2b2b")
         hr.pack(fill="x", pady=3)
         tk.Label(hr, text="Health Pixel:", bg="#2b2b2b", fg="white",
@@ -636,7 +620,6 @@ class App(tk.Tk):
         self.pick_health_btn = ttk.Button(hr, text="Pick", command=self.open_health_picker)
         self.pick_health_btn.pack(side="left", padx=(6, 0))
 
-        # map exit
         mr = tk.Frame(coords, bg="#2b2b2b")
         mr.pack(fill="x", pady=3)
         tk.Label(mr, text="Map Exit:", bg="#2b2b2b", fg="white",
@@ -654,7 +637,6 @@ class App(tk.Tk):
         self.pick_map_btn = ttk.Button(mr, text="Pick", command=self.open_map_picker)
         self.pick_map_btn.pack(side="left", padx=(6, 0))
 
-        # hamburger
         hr2 = tk.Frame(coords, bg="#2b2b2b")
         hr2.pack(fill="x", pady=3)
         tk.Label(hr2, text="Hamburger Icon:", bg="#2b2b2b", fg="white",
@@ -672,7 +654,6 @@ class App(tk.Tk):
         self.pick_hamburger_btn = ttk.Button(hr2, text="Pick", command=self.open_hamburger_picker)
         self.pick_hamburger_btn.pack(side="left", padx=(6, 0))
 
-        # return to lobby
         lr = tk.Frame(coords, bg="#2b2b2b")
         lr.pack(fill="x", pady=3)
         tk.Label(lr, text="Return to Lobby:", bg="#2b2b2b", fg="white",
