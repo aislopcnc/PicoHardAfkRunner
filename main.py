@@ -17,12 +17,12 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.5"
+CURRENT_VERSION = "1.0.8"
 
 try:
     GITHUB_RAW_URL = LOADER_URL
 except NameError:
-    GITHUB_RAW_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/main.py"
+    GITHUB_RAW_URL = "https://raw.githubusercontent.com/aislopcnc/PicoHardAfkRunner/refs/heads/main/main.py"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -202,8 +202,9 @@ class FortniteBot(threading.Thread):
                 elif self.state == State.UNKNOWN:
                     if (time.time() - self.last_in_match_time) < GRACE_PERIOD:
                         now = time.time()
-                        if now - self.last_afk > random.uniform(AFK_PULSE_MIN, AFK_PULSE_MAX):
-                            self.afk_pulse()
+                        if now - self.last_afk > 5.0:
+                            self.log("  [recovery] Map or menu might be stuck. Pressing M.")
+                            self.pico.press("m")
                             self.last_afk = now
 
                 time.sleep(1.0 / SCAN_FPS)
@@ -249,9 +250,20 @@ class FortniteBot(threading.Thread):
                 time.sleep(random.uniform(0.8, 1.5))
                 self.pico.press("b") 
             elif roll < 0.50:
+                self.log("  [bot] opening map")
                 self.pico.press("m")
-                time.sleep(random.uniform(1.0, 2.0))
-                self.pico.press("esc") 
+                time.sleep(random.uniform(2.5, 3.5)) # Increased delay
+                
+                # Check if health pixel is visible. If not, map is stuck open.
+                for attempt in range(3):
+                    frame = self.screen.grab()
+                    if self.check_health_pixel(frame, self.health_x, self.health_y):
+                        self.log("  [bot] map closed, health bar visible.")
+                        break
+                    else:
+                        self.log(f"  [bot] map still open. pressing M (Attempt {attempt+1})")
+                        self.pico.press("m")
+                        time.sleep(random.uniform(2.0, 3.0))
             elif roll < 0.65:
                 self.pico.keyUp("w")
                 new_key = random.choice(["a", "s", "d", "w"])
