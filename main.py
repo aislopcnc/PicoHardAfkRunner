@@ -14,7 +14,7 @@ import requests
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.1"
+CURRENT_VERSION = "1.0.2"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -382,7 +382,15 @@ class App(tk.Tk):
         style.configure("TButton", font=("Segoe UI", 10, "bold"))
         style.configure("TCheckbutton", background="#2b2b2b", foreground="white", font=("Segoe UI", 10))
 
-        ttk.Label(self, text="Discord Webhook URL:").pack(pady=(15, 5), anchor="w", padx=20)
+        # Webhook Frame
+        webhook_frame = tk.Frame(self, bg="#2b2b2b")
+        webhook_frame.pack(pady=(15, 5), anchor="w", padx=20, fill="x")
+        
+        ttk.Label(webhook_frame, text="Discord Webhook URL:").pack(side="left")
+        
+        self.test_webhook_btn = ttk.Button(webhook_frame, text="Test", command=self.test_webhook)
+        self.test_webhook_btn.pack(side="right")
+        
         self.webhook_var = tk.StringVar()
         self.webhook_var.trace_add("write", self.auto_save)
         self.webhook_entry = tk.Entry(self, textvariable=self.webhook_var, width=60, bg="#1e1e1e", fg="white", insertbackground="white")
@@ -428,6 +436,19 @@ class App(tk.Tk):
         self.log_box.pack(padx=20, pady=10, fill="both", expand=True)
 
         self.load_config()
+
+    def test_webhook(self):
+        url = self.webhook_var.get().strip()
+        if not url.startswith("https://discord.com/api/webhooks/"):
+            messagebox.showerror("Error", "Please enter a valid Discord Webhook URL.")
+            return
+        
+        try:
+            payload = {"content": "🧪 **Test Message**\nWebhook is configured correctly!"}
+            requests.post(url, data=payload, timeout=5)
+            messagebox.showinfo("Success", "Test message sent! Check your Discord channel.")
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to send test message:\n{e}")
 
     def open_picker(self):
         self.withdraw() 
@@ -501,6 +522,7 @@ class App(tk.Tk):
 
         self.start_btn.config(state="disabled")
         self.stop_btn.config(state="normal")
+        self.test_webhook_btn.config(state="disabled")
         self.pick_btn.config(state="disabled")
         self.webhook_entry.config(state="disabled")
         self.ping_cb.config(state="disabled")
