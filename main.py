@@ -11,10 +11,14 @@ import random
 import serial
 import json
 import requests
+import urllib.request
+import re
+import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
 CURRENT_VERSION = "1.0.2"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/main.py" # <--- CHANGE THIS
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -40,14 +44,14 @@ class State(Enum):
     ERROR = 5
 
 class FortniteBot(threading.Thread):
-    def __init__(self, webhook_url, ping_on_error, com_port, health_x, health_y, ui_callback):
+    def __init__(self, app, webhook_url, ping_on_error, com_port, health_x, health_y):
         super().__init__()
+        self.app = app
         self.webhook_url = webhook_url
         self.ping_on_error = ping_on_error
         self.com_port = com_port
         self.health_x = health_x
         self.health_y = health_y
-        self.ui_callback = ui_callback
         self.running = True
         self.games_played = 0
         
@@ -60,7 +64,7 @@ class FortniteBot(threading.Thread):
 
     def log(self, msg):
         print(msg)
-        self.ui_callback("log", msg)
+        self.app.ui_callback("log", msg)
 
     def send_discord_alert(self, message, image_bgr=None, is_error=False):
         if not self.webhook_url:
@@ -90,20 +94,20 @@ class FortniteBot(threading.Thread):
         except Exception as e:
             self.log(f"[!] Failed to connect to Pico: {e}")
             self.send_discord_alert(f"⚠️ **Bot Failed to Start**\nCould not connect to Pico on {self.com_port}.", is_error=True)
-            self.ui_callback("status", "Error: No Pico")
+            self.app.ui_callback("status", "Error: No Pico")
             return
 
         templates = self.load_templates(TEMPLATE_DIR)
         if not templates:
             self.log("[!] Missing templates folder or images.")
             self.send_discord_alert("⚠️ **Bot Failed to Start**\nTemplates not found.", is_error=True)
-            self.ui_callback("status", "Error: No Templates")
+            self.app.ui_callback("status", "Error: No Templates")
             return
 
         self.screen = Screen()
         boot_frame = self.screen.grab()
         self.send_discord_alert("✅ **Bot Started**\nPico connected. Standing by.", boot_frame)
-        self.ui_callback("status", "Running")
+        self.app.ui_callback("status", "Running")
 
         while self.running:
             try:
@@ -132,10 +136,15 @@ class FortniteBot(threading.Thread):
                     elif self.state == State.LOBBY:
                         self.send_discord_alert("🏠 **Returned to Lobby**\nSending lobby screenshot.", frame)
 
+                if (self.state == State.LOBBY or self.state == State.RESULTS) and self.app.pending_update:
+                    self.log("[*] Applying update and restarting...")
+                    self.app.destroy()
+                    os.execl(sys.executable, sys.executable, *sys.argv)
+
                 if time.time() - self.last_state_change > STUCK_TIMEOUT and self.state != State.IN_MATCH:
                     self.log("[!] STUCK DETECTED. Stopping.")
                     self.send_discord_alert(f"⚠️ **Bot Stuck!**\nStuck in `{self.state.name}` for {STUCK_TIMEOUT}s. Stopping.", frame, is_error=True)
-                    self.ui_callback("status", "Stuck - Stopped")
+                    self.app.ui_callback("status", "Stuck - Stopped")
                     self.running = False
                     break
 
@@ -151,7 +160,7 @@ class FortniteBot(threading.Thread):
                             self.last_click_time = time.time()
                             
                             self.games_played += 1
-                            self.ui_callback("games", self.games_played)
+                            self.app.ui_callback("games", self.games_played)
 
                 elif self.state == State.IN_MATCH:
                     self.last_in_match_time = time.time()
@@ -198,7 +207,7 @@ class FortniteBot(threading.Thread):
                 time.sleep(1)
 
         self.log("[*] Bot Stopped.")
-        self.ui_callback("status", "Stopped")
+        self.app.ui_callback("status", "Stopped")
 
     def afk_pulse(self):
         self.log("  [bot] acting like a confused player")
@@ -206,10 +215,17 @@ class FortniteBot(threading.Thread):
         
         end_time = time.time() + random.uniform(4.0, 8.0)
         while time.time() < end_time and self.running:
-            x_move = random.randint(-200, 200)
-            y_move = random.randint(10, 80) 
+            target_x = random.randint(-200, 200)
+            target_y = random.randint(10, 80)
             
-            self.pico.moveRel(x_move, y_move)
+            steps = random.randint(5, 15)
+            step_x = target_x / steps
+            step_y = target_y / steps
+            
+            for _ in range(steps):
+                self.pico.moveRel(int(step_x), int(step_y))
+                time.sleep(random.uniform(0.01, 0.03))
+            
             time.sleep(random.uniform(0.05, 0.15))
             
             roll = random.random()
@@ -221,7 +237,15 @@ class FortniteBot(threading.Thread):
                 self.pico.mouseUp()
             elif roll < 0.30:
                 self.pico.press("`")
-            elif roll < 0.45:
+            elif roll < 0.40:
+                self.pico.press("b")
+                time.sleep(random.uniform(0.8, 1.5))
+                self.pico.press("b") 
+            elif roll < 0.50:
+                self.pico.press("m")
+                time.sleep(random.uniform(1.0, 2.0))
+                self.pico.press("esc") 
+            elif roll < 0.65:
                 self.pico.keyUp("w")
                 new_key = random.choice(["a", "s", "d", "w"])
                 self.pico.keyDown(new_key)
@@ -375,6 +399,7 @@ class App(tk.Tk):
         self.geometry("500x650")
         self.configure(bg="#2b2b2b")
         self.bot_thread = None
+        self.pending_update = False
 
         style = ttk.Style(self)
         style.theme_use("clam")
@@ -382,15 +407,7 @@ class App(tk.Tk):
         style.configure("TButton", font=("Segoe UI", 10, "bold"))
         style.configure("TCheckbutton", background="#2b2b2b", foreground="white", font=("Segoe UI", 10))
 
-        # Webhook Frame
-        webhook_frame = tk.Frame(self, bg="#2b2b2b")
-        webhook_frame.pack(pady=(15, 5), anchor="w", padx=20, fill="x")
-        
-        ttk.Label(webhook_frame, text="Discord Webhook URL:").pack(side="left")
-        
-        self.test_webhook_btn = ttk.Button(webhook_frame, text="Test", command=self.test_webhook)
-        self.test_webhook_btn.pack(side="right")
-        
+        ttk.Label(self, text="Discord Webhook URL:").pack(pady=(15, 5), anchor="w", padx=20)
         self.webhook_var = tk.StringVar()
         self.webhook_var.trace_add("write", self.auto_save)
         self.webhook_entry = tk.Entry(self, textvariable=self.webhook_var, width=60, bg="#1e1e1e", fg="white", insertbackground="white")
@@ -436,19 +453,34 @@ class App(tk.Tk):
         self.log_box.pack(padx=20, pady=10, fill="both", expand=True)
 
         self.load_config()
-
-    def test_webhook(self):
-        url = self.webhook_var.get().strip()
-        if not url.startswith("https://discord.com/api/webhooks/"):
-            messagebox.showerror("Error", "Please enter a valid Discord Webhook URL.")
-            return
         
+        # Start update checker thread
+        threading.Thread(target=self.check_for_updates, daemon=True).start()
+        
+        # F8 Hotkey
         try:
-            payload = {"content": "🧪 **Test Message**\nWebhook is configured correctly!"}
-            requests.post(url, data=payload, timeout=5)
-            messagebox.showinfo("Success", "Test message sent! Check your Discord channel.")
+            keyboard.add_hotkey('f8', self.stop_bot)
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to send test message:\n{e}")
+            print(f"Failed to bind F8: {e}")
+
+    def check_for_updates(self):
+        time.sleep(1800)
+        while True:
+            try:
+                req = urllib.request.Request(GITHUB_RAW_URL, headers={'User-Agent': 'Mozilla/5.0'})
+                with urllib.request.urlopen(req, timeout=10) as response:
+                    remote_code = response.read().decode('utf-8')
+                
+                match = re.search(r'CURRENT_VERSION\s*=\s*"([^"]+)"', remote_code)
+                if match:
+                    remote_version = match.group(1)
+                    if remote_version != CURRENT_VERSION:
+                        self.ui_callback("log", f"[*] Update found on GitHub: {remote_version}. Will apply when in lobby.")
+                        self.pending_update = True
+                        break 
+            except Exception as e:
+                self.ui_callback("log", f"[!] Update check failed: {e}")
+            time.sleep(1800)
 
     def open_picker(self):
         self.withdraw() 
@@ -522,13 +554,12 @@ class App(tk.Tk):
 
         self.start_btn.config(state="disabled")
         self.stop_btn.config(state="normal")
-        self.test_webhook_btn.config(state="disabled")
         self.pick_btn.config(state="disabled")
         self.webhook_entry.config(state="disabled")
         self.ping_cb.config(state="disabled")
         self.com_dropdown.config(state="disabled")
         
-        self.bot_thread = FortniteBot(webhook, ping, com_port, self.health_x, self.health_y, self.ui_callback)
+        self.bot_thread = FortniteBot(self, webhook, ping, com_port, self.health_x, self.health_y)
         self.bot_thread.start()
 
     def stop_bot(self):
