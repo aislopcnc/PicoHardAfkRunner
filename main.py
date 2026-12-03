@@ -17,7 +17,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.2"
+CURRENT_VERSION = "1.0.3"
 GITHUB_RAW_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/main.py" # <--- CHANGE THIS
 
 if getattr(sys, 'frozen', False):
@@ -95,6 +95,7 @@ class FortniteBot(threading.Thread):
             self.log(f"[!] Failed to connect to Pico: {e}")
             self.send_discord_alert(f"⚠️ **Bot Failed to Start**\nCould not connect to Pico on {self.com_port}.", is_error=True)
             self.app.ui_callback("status", "Error: No Pico")
+            self.app.ui_callback("enable_ui")
             return
 
         templates = self.load_templates(TEMPLATE_DIR)
@@ -102,6 +103,7 @@ class FortniteBot(threading.Thread):
             self.log("[!] Missing templates folder or images.")
             self.send_discord_alert("⚠️ **Bot Failed to Start**\nTemplates not found.", is_error=True)
             self.app.ui_callback("status", "Error: No Templates")
+            self.app.ui_callback("enable_ui")
             return
 
         self.screen = Screen()
@@ -208,6 +210,7 @@ class FortniteBot(threading.Thread):
 
         self.log("[*] Bot Stopped.")
         self.app.ui_callback("status", "Stopped")
+        self.app.ui_callback("enable_ui")
 
     def afk_pulse(self):
         self.log("  [bot] acting like a confused player")
@@ -542,6 +545,13 @@ class App(tk.Tk):
             self.status_label.config(text=f"Status: {data}", foreground=color)
         elif action == "games":
             self.games_label.config(text=f"Games Played: {data}")
+        elif action == "enable_ui":
+            self.start_btn.config(state="normal")
+            self.stop_btn.config(state="disabled")
+            self.pick_btn.config(state="normal")
+            self.webhook_entry.config(state="normal")
+            self.ping_cb.config(state="normal")
+            self.com_dropdown.config(state="readonly")
 
     def start_bot(self):
         webhook = self.webhook_var.get().strip()
