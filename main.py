@@ -14,10 +14,11 @@ import requests
 import urllib.request
 import re
 import keyboard
+import subprocess
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.8"
+CURRENT_VERSION = "1.0.9"
 
 try:
     GITHUB_RAW_URL = LOADER_URL
@@ -145,7 +146,8 @@ class FortniteBot(threading.Thread):
                 if (self.state == State.LOBBY or self.state == State.RESULTS) and self.app.pending_update:
                     self.log("[*] Applying update and restarting...")
                     self.app.destroy()
-                    os.execl(sys.executable, sys.executable, *sys.argv)
+                    subprocess.Popen([sys.executable])
+                    os._exit(0)
 
                 if time.time() - self.last_state_change > STUCK_TIMEOUT and self.state != State.IN_MATCH:
                     self.log("[!] STUCK DETECTED. Stopping.")
@@ -252,9 +254,8 @@ class FortniteBot(threading.Thread):
             elif roll < 0.50:
                 self.log("  [bot] opening map")
                 self.pico.press("m")
-                time.sleep(random.uniform(2.5, 3.5)) # Increased delay
+                time.sleep(random.uniform(2.5, 3.5)) 
                 
-                # Check if health pixel is visible. If not, map is stuck open.
                 for attempt in range(3):
                     frame = self.screen.grab()
                     if self.check_health_pixel(frame, self.health_x, self.health_y):
@@ -527,7 +528,8 @@ class App(tk.Tk):
                     else:
                         self.ui_callback("log", "[*] Applying update and restarting...")
                         self.after(0, self.destroy)
-                        os.execl(sys.executable, sys.executable, *sys.argv)
+                        subprocess.Popen([sys.executable])
+                        os._exit(0)
                 else:
                     self.ui_callback("log", "[*] Software is up to date.")
             else:
