@@ -15,7 +15,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.2.3"
+CURRENT_VERSION = "1.2.5"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -66,6 +66,7 @@ class FortniteBot(threading.Thread):
         self.last_click_time = 0
         self.last_in_match_time = 0
         self.last_state_change = time.time()
+        self.last_recovery_time = 0
         self.templates = {}
         self.screen = None
 
@@ -195,12 +196,16 @@ class FortniteBot(threading.Thread):
                             self.last_click_time = time.time()
 
                 elif self.state == State.UNKNOWN:
-                    if (time.time() - self.last_in_match_time) < GRACE_PERIOD:
-                        now = time.time()
-                        if now - self.last_afk > 5.0:
-                            self.log("  [recovery] Map or menu might be stuck. Pressing M.")
-                            self.pico.press("m")
-                            self.last_afk = now
+                    now = time.time()
+                    if now - self.last_recovery_time > 5.0:
+                        if self.map_exit_x > 0 and self.map_exit_y > 0 and self.check_map_exit(frame):
+                            self.log("  [recovery] map exit visible, clicking")
+                            self.pico.moveTo(self.map_exit_x, self.map_exit_y)
+                            time.sleep(0.15)
+                            self.pico.mouseDown()
+                            time.sleep(0.08)
+                            self.pico.mouseUp()
+                        self.last_recovery_time = now
 
                 time.sleep(1.0 / SCAN_FPS)
 
@@ -242,35 +247,33 @@ class FortniteBot(threading.Thread):
                 self.pico.moveRel(int(step_x + jitter_x), int(step_y + jitter_y))
                 time.sleep(random.uniform(0.01, 0.03))
 
+            if random.random() < 0.08:
+                self.pico.press("space")
+
             time.sleep(random.uniform(0.05, 0.15))
 
             roll = random.random()
             if roll < 0.60:
-                # wander only — jitter loop already did the work
                 continue
             elif roll < 0.65:
                 self.pico.press("space")
             elif roll < 0.72:
-                # shoot with weapon slot 1 — hold the trigger
                 self.pico.press("1")
                 time.sleep(random.uniform(0.2, 0.4))
                 self.pico.mouseDown()
                 time.sleep(random.uniform(0.5, 1.5))
                 self.pico.mouseUp()
             elif roll < 0.77:
-                # console — open with `, then click
                 self.pico.press("`")
                 time.sleep(random.uniform(0.3, 0.7))
                 self.pico.mouseDown()
                 time.sleep(random.uniform(0.05, 0.15))
                 self.pico.mouseUp()
             elif roll < 0.82:
-                # emote — open, hold, close
                 self.pico.press("b")
                 time.sleep(random.uniform(2.5, 5.0))
                 self.pico.press("b")
             elif roll < 0.827:
-                # rare map check (~0.7% per iteration)
                 self.log("  [bot] opening map")
                 self.pico.press("m")
                 time.sleep(random.uniform(2.0, 3.0))
@@ -325,7 +328,6 @@ class FortniteBot(threading.Thread):
         self.pico.keyUp("s")
         self.pico.keyUp("d")
 
-        # occasional end-of-pulse shoot with weapon 1 — held trigger
         if random.random() < 0.25 and self.running:
             self.pico.press("1")
             time.sleep(0.3)
