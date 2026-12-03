@@ -4,7 +4,6 @@ import threading
 import time
 import sys
 import os
-import ctypes
 import cv2
 import numpy as np
 import mss
@@ -16,7 +15,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.3.0"
+CURRENT_VERSION = "1.2.9"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -35,11 +34,6 @@ STUCK_TIMEOUT = 180
 MATCH_LEAVE_AFTER = 8 * 60
 LEAVE_ATTEMPT_INTERVAL = 15.0
 
-try:
-    ctypes.windll.user32.SetProcessDPIAware()
-except Exception:
-    pass
-
 class State(Enum):
     UNKNOWN = 0
     LOBBY = 1
@@ -53,8 +47,8 @@ class FortniteBot(threading.Thread):
     def __init__(self, app, webhook_url, ping_on_error, com_port,
                  health_x, health_y, health_color,
                  map_exit_x, map_exit_y, map_exit_color,
-                 hamburger_x, hamburger_y, hamburger_color,
-                 leave_x, leave_y, leave_color):
+                 leave_x, leave_y, leave_color,
+                 confirm_x, confirm_y, confirm_color):
         super().__init__()
         self.app = app
         self.webhook_url = webhook_url
@@ -66,12 +60,12 @@ class FortniteBot(threading.Thread):
         self.map_exit_x = map_exit_x
         self.map_exit_y = map_exit_y
         self.map_exit_color = tuple(map_exit_color)
-        self.hamburger_x = hamburger_x
-        self.hamburger_y = hamburger_y
-        self.hamburger_color = tuple(hamburger_color)
         self.leave_x = leave_x
         self.leave_y = leave_y
         self.leave_color = tuple(leave_color)
+        self.confirm_x = confirm_x
+        self.confirm_y = confirm_y
+        self.confirm_color = tuple(confirm_color)
 
         self.running = True
         self.games_played = 0
@@ -108,14 +102,11 @@ class FortniteBot(threading.Thread):
         except Exception as e:
             self.log(f"[!] Webhook failed: {e}")
 
-    def click_at(self, x, y):
-        before = self.pico._cursor_pos()
-        self.pico.moveTo(x, y)
-        after = self.pico._cursor_pos()
-        self.log(f"  [click] cursor ({before[0]},{before[1]}) -> ({after[0]},{after[1]}) target=({x},{y})")
-        time.sleep(0.15)
+    def _human_click(self, x, y, spread=6):
+        self.pico.moveTo(x, y, spread=spread)
+        time.sleep(random.uniform(0.08, 0.22))
         self.pico.mouseDown()
-        time.sleep(0.08)
+        time.sleep(random.uniform(0.06, 0.14))
         self.pico.mouseUp()
 
     def run(self):
@@ -166,8 +157,17 @@ class FortniteBot(threading.Thread):
                 if self.state != prev_state:
                     self.log(f"[state] {prev_state.name} -> {self.state.name}")
                     self.last_state_change = time.time()
+
+                    # match timer — only start on true new-match entry,
+                    # only clear on true match end. UNKNOWN flaps don't touch it.
                     if self.state == State.IN_MATCH:
-                        self.match_start_time = time.time()
+                        if self.match_start_time == 0 or prev_state in (State.LOBBY, State.QUEUEING):
+                            self.match_start_time = time.time()
+                            self.log("[*] match timer started")
+                    elif self.state in (State.LOBBY, State.RESULTS):
+                        if self.match_start_time > 0:
+                            self.log("[*] match timer cleared")
+                            self.match_start_time = 0
 
                     if self.state == State.IN_MATCH:
                         self.send_discord_alert("🎮 **Match Loaded**\nBot is in-game.", frame)
@@ -187,14 +187,14 @@ class FortniteBot(threading.Thread):
                         if match:
                             cx, cy, conf = match
                             self.log(f"  [lobby] Clicking Play at ({cx}, {cy})")
-                            self.click_at(cx, cy)
+                            self._human_click(cx, cy, spread=4)
                             self.last_click_time = time.time()
                             self.games_played += 1
                             self.app.ui_callback("games", self.games_played)
 
                 elif self.state == State.IN_MATCH:
                     self.last_in_match_time = time.time()
-                    match_elapsed = time.time() - self.match_start_time
+                    match_elapsed = (time.time() - self.match_start_time) if self.match_start_time else 0
 
                     if match_elapsed > MATCH_LEAVE_AFTER:
                         if time.time() - self.last_leave_attempt > LEAVE_ATTEMPT_INTERVAL:
@@ -214,7 +214,7 @@ class FortniteBot(threading.Thread):
                             cx, cy, conf = match
                             self.log(f"  [results] Clicking Return to Lobby")
                             self.send_discord_alert("💀 **Match Over**\nResults screen loaded.", frame)
-                            self.click_at(cx, cy)
+                            self._human_click(cx, cy, spread=4)
                             self.last_click_time = time.time()
 
                 elif self.state == State.ERROR:
@@ -223,7 +223,7 @@ class FortniteBot(threading.Thread):
                         if match:
                             cx, cy, conf = match
                             self.log(f"  [error] Clicking Error Dismiss")
-                            self.click_at(cx, cy)
+                            self._human_click(cx, cy, spread=4)
                             time.sleep(2.0)
                             self.last_click_time = time.time()
 
@@ -232,7 +232,7 @@ class FortniteBot(threading.Thread):
                     if now - self.last_recovery_time > 5.0:
                         if self.map_exit_x > 0 and self.map_exit_y > 0 and self.check_map_exit(frame):
                             self.log("  [recovery] map exit visible, clicking")
-                            self.click_at(self.map_exit_x, self.map_exit_y)
+                            self._human_click(self.map_exit_x, self.map_exit_y, spread=5)
                         self.last_recovery_time = now
 
                 time.sleep(1.0 / SCAN_FPS)
@@ -251,27 +251,34 @@ class FortniteBot(threading.Thread):
         self.app.ui_callback("enable_ui")
 
     def leave_match(self):
+        frame = self.screen.grab()
+        if self.map_exit_x > 0 and self.map_exit_y > 0 and self.check_map_exit(frame):
+            self.log("  [leave] map open, closing first")
+            self._human_click(self.map_exit_x, self.map_exit_y, spread=5)
+            time.sleep(1.2)
+
         self.log("  [leave] pressing ESC")
         self.pico.press("esc")
         time.sleep(1.8)
 
         frame = self.screen.grab()
-        if self.hamburger_x > 0 and self.hamburger_y > 0 and self.check_hamburger(frame):
-            self.log(f"  [leave] clicking hamburger at ({self.hamburger_x}, {self.hamburger_y})")
-            self.click_at(self.hamburger_x, self.hamburger_y)
-            time.sleep(1.0)
+        if self.leave_x > 0 and self.leave_y > 0 and self.check_leave_button(frame):
+            self.log(f"  [leave] clicking leave button at ({self.leave_x}, {self.leave_y})")
+            self._human_click(self.leave_x, self.leave_y, spread=5)
+            time.sleep(1.8)
         else:
-            self.log("  [leave] hamburger icon not visible after ESC")
+            self.log("  [leave] leave button not visible after ESC (check firmware has 'esc' in KEY_MAP)")
             return
 
         frame = self.screen.grab()
-        if self.leave_x > 0 and self.leave_y > 0 and self.check_leave_button(frame):
-            self.log(f"  [leave] clicking Return to Lobby at ({self.leave_x}, {self.leave_y})")
-            self.click_at(self.leave_x, self.leave_y)
+        if self.confirm_x > 0 and self.confirm_y > 0 and self.check_confirm_button(frame):
+            self.log(f"  [leave] clicking confirm at ({self.confirm_x}, {self.confirm_y})")
+            self._human_click(self.confirm_x, self.confirm_y, spread=5)
             time.sleep(2.5)
         else:
-            self.log("  [leave] Return to Lobby button not visible after hamburger click")
-            return
+            self.log("  [leave] confirm not visible by pixel, pressing Enter")
+            self.pico.press("enter")
+            time.sleep(2.5)
 
     def afk_pulse(self):
         self.log("  [bot] acting like a confused player")
@@ -340,7 +347,7 @@ class FortniteBot(threading.Thread):
 
                     if self.map_exit_x > 0 and self.map_exit_y > 0 and self.check_map_exit(frame):
                         self.log(f"  [bot] clicking map exit at ({self.map_exit_x}, {self.map_exit_y})")
-                        self.click_at(self.map_exit_x, self.map_exit_y)
+                        self._human_click(self.map_exit_x, self.map_exit_y, spread=5)
                         time.sleep(1.5)
                         frame = self.screen.grab()
                         if self.check_health_pixel(frame, self.health_x, self.health_y):
@@ -352,7 +359,7 @@ class FortniteBot(threading.Thread):
                         if match:
                             cx, cy, conf = match
                             self.log(f"  [bot] clicking exit template at ({cx}, {cy})")
-                            self.click_at(cx, cy)
+                            self._human_click(cx, cy, spread=5)
                             time.sleep(1.5)
                             map_closed = True
                             break
@@ -382,8 +389,7 @@ class FortniteBot(threading.Thread):
             time.sleep(random.uniform(0.5, 1.2))
             self.pico.mouseUp()
 
-        cx, cy = self.pico._cursor_pos()
-        if cx < 200 or cx > 2359 or cy < 200 or cy > 879:
+        if self.pico.virtual_x < 200 or self.pico.virtual_x > 2359 or self.pico.virtual_y < 200 or self.pico.virtual_y > 879:
             self.pico.moveTo(1279, 539)
 
     def load_templates(self, path):
@@ -425,106 +431,27 @@ class FortniteBot(threading.Thread):
     def check_map_exit(self, screen_bgr, tolerance=40):
         return self._pixel_matches(screen_bgr, self.map_exit_x, self.map_exit_y, self.map_exit_color, tolerance)
 
-    def check_hamburger(self, screen_bgr, tolerance=40):
-        return self._pixel_matches(screen_bgr, self.hamburger_x, self.hamburger_y, self.hamburger_color, tolerance)
-
     def check_leave_button(self, screen_bgr, tolerance=40):
         return self._pixel_matches(screen_bgr, self.leave_x, self.leave_y, self.leave_color, tolerance)
 
-
-# ── Pico HID ────────────────────────────────────────────────────────
-class _POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+    def check_confirm_button(self, screen_bgr, tolerance=40):
+        return self._pixel_matches(screen_bgr, self.confirm_x, self.confirm_y, self.confirm_color, tolerance)
 
 
 class PicoHID:
     def __init__(self, port):
-        self._port = port
-        self._lock = threading.Lock()
-        self._consecutive_failures = 0
-        self.ser = self._open_port()
-
-        # read anything pending (e.g. boot "Pico HID Ready") for diagnostics
-        try:
-            self.ser.timeout = 0.3
-            pending = self.ser.read(1024)
-            if pending:
-                txt = pending.decode(errors="ignore").strip()
-                print(f"[*] Pico said: {txt}")
-            self.ser.timeout = 1
-        except Exception:
-            pass
-
-        # end-to-end verify: move cursor to screen center, confirm it arrived
-        try:
-            sw = ctypes.windll.user32.GetSystemMetrics(0)
-            sh = ctypes.windll.user32.GetSystemMetrics(1)
-            cx_target, cy_target = sw // 2, sh // 2
-            self.moveTo(cx_target, cy_target)
-            time.sleep(0.15)
-            ax, ay = self._cursor_pos()
-            if abs(ax - cx_target) > 25 or abs(ay - cy_target) > 25:
-                raise RuntimeError(
-                    f"cursor verification failed: expected ≈({cx_target},{cy_target}), got ({ax},{ay}). "
-                    f"Pico is not responding to serial commands — check that code.py is running and DTR reset is not breaking the handle."
-                )
-            print(f"[*] Pico handshake OK — cursor moved to ({ax},{ay})")
-        except RuntimeError:
-            raise
-        except Exception as e:
-            raise RuntimeError(f"handshake error: {e}")
-
-    def _open_port(self):
-        # open with DTR/RTS low so CircuitPython doesn't reset on connect.
-        # if it resets, the COM handle goes stale and all writes silently fail.
-        try:
-            s = serial.Serial()
-            s.port = self._port
-            s.baudrate = 115200
-            s.timeout = 1
-            s.dsrdtr = False
-            s.rtscts = False
-            s.xonxoff = False
-            s.dtr = False
-            s.rts = False
-            s.open()
-        except Exception:
-            # fallback — plain open. if this path is taken the handshake will
-            # probably fail and raise, which surfaces the real error to the UI
-            s = serial.Serial(self._port, 115200, timeout=1)
-
-        time.sleep(0.3)
-        try:
-            s.dtr = False
-            s.rts = False
-        except Exception:
-            pass
-        time.sleep(1.0)
-        try:
-            s.reset_input_buffer()
-            s.reset_output_buffer()
-        except Exception:
-            pass
-        return s
+        self.ser = serial.Serial(port, 115200, timeout=1)
+        time.sleep(2)
+        self.virtual_x = 0
+        self.virtual_y = 0
+        self._send({"type": "mouse_move", "x": -9999, "y": -9999})
+        time.sleep(0.5)
 
     def _send(self, cmd):
-        payload = (json.dumps(cmd) + '\n').encode()
-        with self._lock:
-            try:
-                self.ser.write(payload)
-                self.ser.flush()
-                self._consecutive_failures = 0
-            except Exception as e:
-                self._consecutive_failures += 1
-                if self._consecutive_failures == 1:
-                    print(f"[!] serial write failed: {e}")
-                if self._consecutive_failures >= 5:
-                    print(f"[!] serial has failed {self._consecutive_failures} times in a row — Pico may be disconnected")
-
-    def _cursor_pos(self):
-        pt = _POINT()
-        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
-        return pt.x, pt.y
+        try:
+            self.ser.write((json.dumps(cmd) + '\n').encode())
+        except Exception:
+            pass
 
     def keyDown(self, key): self._send({"type": "key", "key": key, "action": "down"})
     def keyUp(self, key): self._send({"type": "key", "key": key, "action": "up"})
@@ -535,26 +462,58 @@ class PicoHID:
 
     def moveRel(self, x, y):
         self._send({"type": "mouse_move", "x": int(x), "y": int(y)})
+        self.virtual_x += int(x)
+        self.virtual_y += int(y)
 
-    def moveTo(self, target_x, target_y):
-        tx = int(target_x)
-        ty = int(target_y)
+    def moveTo(self, target_x, target_y, spread=0):
+        if spread > 0:
+            target_x += random.randint(-spread, spread)
+            target_y += random.randint(-spread, spread)
 
-        for _ in range(3):
-            cx, cy = self._cursor_pos()
-            dx = tx - cx
-            dy = ty - cy
-            if abs(dx) <= 2 and abs(dy) <= 2:
-                return
+        self._send({"type": "mouse_move", "x": -9999, "y": -9999})
+        time.sleep(0.1)
+        self.virtual_x = 0
+        self.virtual_y = 0
 
-            while dx != 0 or dy != 0:
-                sx = max(-127, min(127, dx))
-                sy = max(-127, min(127, dy))
-                self._send({"type": "mouse_move", "x": sx, "y": sy})
-                dx -= sx
-                dy -= sy
-                time.sleep(random.uniform(0.003, 0.010))
-            time.sleep(0.02)
+        dx = target_x
+        dy = target_y
+        distance = max(abs(dx), abs(dy))
+        if distance < 10:
+            self.moveRel(dx, dy)
+            return
+
+        steps = max(1, int(distance / 15))
+        step_x = dx / steps
+        step_y = dy / steps
+        current_x = 0.0
+        current_y = 0.0
+
+        jitter_intensity = random.choice([0, 0, 1.0, 2.5, 4.0])
+
+        for _ in range(steps):
+            if jitter_intensity > 0:
+                jitter_x = random.uniform(-jitter_intensity, jitter_intensity)
+                jitter_y = random.uniform(-jitter_intensity, jitter_intensity)
+            else:
+                jitter_x, jitter_y = 0, 0
+
+            next_x = current_x + step_x + jitter_x
+            next_y = current_y + step_y + jitter_y
+
+            move_x = int(next_x - self.virtual_x)
+            move_y = int(next_y - self.virtual_y)
+
+            if move_x != 0 or move_y != 0:
+                self.moveRel(move_x, move_y)
+
+            current_x = next_x
+            current_y = next_y
+            time.sleep(random.uniform(0.005, 0.015))
+
+        final_dx = int(target_x - self.virtual_x)
+        final_dy = int(target_y - self.virtual_y)
+        if final_dx != 0 or final_dy != 0:
+            self.moveRel(final_dx, final_dy)
 
     def close(self):
         try:
@@ -563,7 +522,6 @@ class PicoHID:
             pass
 
 
-# ── Screen ──────────────────────────────────────────────────────────
 class Screen:
     def __init__(self):
         self.sct = mss.MSS()
@@ -575,7 +533,6 @@ class Screen:
         return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
 
-# ── Pixel picker ────────────────────────────────────────────────────
 class CoordinatePicker(tk.Toplevel):
     def __init__(self, parent, callback, grab_color=True, hint="Click the target pixel"):
         super().__init__(parent)
@@ -635,7 +592,6 @@ class CoordinatePicker(tk.Toplevel):
             pass
 
 
-# ── GUI ─────────────────────────────────────────────────────────────
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -707,26 +663,9 @@ class App(tk.Tk):
         self.pick_map_btn = ttk.Button(mr, text="Pick", command=self.open_map_picker)
         self.pick_map_btn.pack(side="left", padx=(6, 0))
 
-        hr2 = tk.Frame(coords, bg="#2b2b2b")
-        hr2.pack(fill="x", pady=3)
-        tk.Label(hr2, text="Hamburger Icon:", bg="#2b2b2b", fg="white",
-                 font=("Segoe UI", 10), width=14, anchor="w").pack(side="left")
-        self.hamburger_x_var = tk.StringVar()
-        self.hamburger_y_var = tk.StringVar()
-        self.hamburger_r_var = tk.StringVar()
-        self.hamburger_g_var = tk.StringVar()
-        self.hamburger_b_var = tk.StringVar()
-        self._entry(hr2, "X", self.hamburger_x_var, width=6)
-        self._entry(hr2, "Y", self.hamburger_y_var, width=6)
-        self._entry(hr2, "R", self.hamburger_r_var, width=4)
-        self._entry(hr2, "G", self.hamburger_g_var, width=4)
-        self._entry(hr2, "B", self.hamburger_b_var, width=4)
-        self.pick_hamburger_btn = ttk.Button(hr2, text="Pick", command=self.open_hamburger_picker)
-        self.pick_hamburger_btn.pack(side="left", padx=(6, 0))
-
         lr = tk.Frame(coords, bg="#2b2b2b")
         lr.pack(fill="x", pady=3)
-        tk.Label(lr, text="Return to Lobby:", bg="#2b2b2b", fg="white",
+        tk.Label(lr, text="Leave Button:", bg="#2b2b2b", fg="white",
                  font=("Segoe UI", 10), width=14, anchor="w").pack(side="left")
         self.leave_x_var = tk.StringVar()
         self.leave_y_var = tk.StringVar()
@@ -740,6 +679,23 @@ class App(tk.Tk):
         self._entry(lr, "B", self.leave_b_var, width=4)
         self.pick_leave_btn = ttk.Button(lr, text="Pick", command=self.open_leave_picker)
         self.pick_leave_btn.pack(side="left", padx=(6, 0))
+
+        cr = tk.Frame(coords, bg="#2b2b2b")
+        cr.pack(fill="x", pady=3)
+        tk.Label(cr, text="Confirm Leave:", bg="#2b2b2b", fg="white",
+                 font=("Segoe UI", 10), width=14, anchor="w").pack(side="left")
+        self.confirm_x_var = tk.StringVar()
+        self.confirm_y_var = tk.StringVar()
+        self.confirm_r_var = tk.StringVar()
+        self.confirm_g_var = tk.StringVar()
+        self.confirm_b_var = tk.StringVar()
+        self._entry(cr, "X", self.confirm_x_var, width=6)
+        self._entry(cr, "Y", self.confirm_y_var, width=6)
+        self._entry(cr, "R", self.confirm_r_var, width=4)
+        self._entry(cr, "G", self.confirm_g_var, width=4)
+        self._entry(cr, "B", self.confirm_b_var, width=4)
+        self.pick_confirm_btn = ttk.Button(cr, text="Pick", command=self.open_confirm_picker)
+        self.pick_confirm_btn.pack(side="left", padx=(6, 0))
 
         stats_frame = tk.Frame(self, bg="#2b2b2b")
         stats_frame.pack(pady=10, fill="x", padx=20)
@@ -767,12 +723,12 @@ class App(tk.Tk):
         self.map_exit_x = 2401
         self.map_exit_y = 1028
         self.map_exit_color = [255, 255, 255]
-        self.hamburger_x = 0
-        self.hamburger_y = 0
-        self.hamburger_color = [200, 200, 200]
         self.leave_x = 0
         self.leave_y = 0
         self.leave_color = [200, 200, 200]
+        self.confirm_x = 0
+        self.confirm_y = 0
+        self.confirm_color = [200, 200, 200]
 
         self.load_config()
 
@@ -798,16 +754,16 @@ class App(tk.Tk):
         self.map_r_var.set(str(self.map_exit_color[0]))
         self.map_g_var.set(str(self.map_exit_color[1]))
         self.map_b_var.set(str(self.map_exit_color[2]))
-        self.hamburger_x_var.set(str(self.hamburger_x))
-        self.hamburger_y_var.set(str(self.hamburger_y))
-        self.hamburger_r_var.set(str(self.hamburger_color[0]))
-        self.hamburger_g_var.set(str(self.hamburger_color[1]))
-        self.hamburger_b_var.set(str(self.hamburger_color[2]))
         self.leave_x_var.set(str(self.leave_x))
         self.leave_y_var.set(str(self.leave_y))
         self.leave_r_var.set(str(self.leave_color[0]))
         self.leave_g_var.set(str(self.leave_color[1]))
         self.leave_b_var.set(str(self.leave_color[2]))
+        self.confirm_x_var.set(str(self.confirm_x))
+        self.confirm_y_var.set(str(self.confirm_y))
+        self.confirm_r_var.set(str(self.confirm_color[0]))
+        self.confirm_g_var.set(str(self.confirm_color[1]))
+        self.confirm_b_var.set(str(self.confirm_color[2]))
 
     def _read_fields(self):
         def _i(var, default=0):
@@ -822,12 +778,12 @@ class App(tk.Tk):
         self.map_exit_x = _i(self.map_x_var)
         self.map_exit_y = _i(self.map_y_var)
         self.map_exit_color = [_i(self.map_r_var, 255), _i(self.map_g_var, 255), _i(self.map_b_var, 255)]
-        self.hamburger_x = _i(self.hamburger_x_var)
-        self.hamburger_y = _i(self.hamburger_y_var)
-        self.hamburger_color = [_i(self.hamburger_r_var, 200), _i(self.hamburger_g_var, 200), _i(self.hamburger_b_var, 200)]
         self.leave_x = _i(self.leave_x_var)
         self.leave_y = _i(self.leave_y_var)
         self.leave_color = [_i(self.leave_r_var, 200), _i(self.leave_g_var, 200), _i(self.leave_b_var, 200)]
+        self.confirm_x = _i(self.confirm_x_var)
+        self.confirm_y = _i(self.confirm_y_var)
+        self.confirm_color = [_i(self.confirm_r_var, 200), _i(self.confirm_g_var, 200), _i(self.confirm_b_var, 200)]
 
     def open_health_picker(self):
         self.withdraw()
@@ -857,24 +813,10 @@ class App(tk.Tk):
         self._refresh_fields()
         self.auto_save()
 
-    def open_hamburger_picker(self):
-        self.withdraw()
-        CoordinatePicker(self, self.set_hamburger_picked, grab_color=True,
-                         hint="Press ESC in-game first. Then click the three-lines hamburger icon")
-
-    def set_hamburger_picked(self, r):
-        self.deiconify()
-        self.hamburger_x = r["x"]
-        self.hamburger_y = r["y"]
-        if "r" in r:
-            self.hamburger_color = [r["r"], r["g"], r["b"]]
-        self._refresh_fields()
-        self.auto_save()
-
     def open_leave_picker(self):
         self.withdraw()
         CoordinatePicker(self, self.set_leave_picked, grab_color=True,
-                         hint="Open the hamburger menu, then click the 'Return to Lobby' button")
+                         hint="Click the 'Leave Match' button in the pause menu")
 
     def set_leave_picked(self, r):
         self.deiconify()
@@ -882,6 +824,20 @@ class App(tk.Tk):
         self.leave_y = r["y"]
         if "r" in r:
             self.leave_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
+    def open_confirm_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_confirm_picked, grab_color=True,
+                         hint="Click the 'Yes, Leave Match' confirmation button")
+
+    def set_confirm_picked(self, r):
+        self.deiconify()
+        self.confirm_x = r["x"]
+        self.confirm_y = r["y"]
+        if "r" in r:
+            self.confirm_color = [r["r"], r["g"], r["b"]]
         self._refresh_fields()
         self.auto_save()
 
@@ -899,12 +855,12 @@ class App(tk.Tk):
                 "map_exit_x": self.map_exit_x,
                 "map_exit_y": self.map_exit_y,
                 "map_exit_color": self.map_exit_color,
-                "hamburger_x": self.hamburger_x,
-                "hamburger_y": self.hamburger_y,
-                "hamburger_color": self.hamburger_color,
                 "leave_x": self.leave_x,
                 "leave_y": self.leave_y,
                 "leave_color": self.leave_color,
+                "confirm_x": self.confirm_x,
+                "confirm_y": self.confirm_y,
+                "confirm_color": self.confirm_color,
             }
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(config, f, indent=2)
@@ -925,12 +881,12 @@ class App(tk.Tk):
                 self.map_exit_x = config.get("map_exit_x", 2401)
                 self.map_exit_y = config.get("map_exit_y", 1028)
                 self.map_exit_color = config.get("map_exit_color", [255, 255, 255])
-                self.hamburger_x = config.get("hamburger_x", 0)
-                self.hamburger_y = config.get("hamburger_y", 0)
-                self.hamburger_color = config.get("hamburger_color", [200, 200, 200])
                 self.leave_x = config.get("leave_x", 0)
                 self.leave_y = config.get("leave_y", 0)
                 self.leave_color = config.get("leave_color", [200, 200, 200])
+                self.confirm_x = config.get("confirm_x", 0)
+                self.confirm_y = config.get("confirm_y", 0)
+                self.confirm_color = config.get("confirm_color", [200, 200, 200])
             except Exception as e:
                 print(f"Failed to load config: {e}")
 
@@ -956,8 +912,8 @@ class App(tk.Tk):
             self.stop_btn.config(state="disabled")
             self.pick_health_btn.config(state="normal")
             self.pick_map_btn.config(state="normal")
-            self.pick_hamburger_btn.config(state="normal")
             self.pick_leave_btn.config(state="normal")
+            self.pick_confirm_btn.config(state="normal")
             self.webhook_entry.config(state="normal")
             self.ping_cb.config(state="normal")
             self.com_dropdown.config(state="readonly")
@@ -978,8 +934,8 @@ class App(tk.Tk):
         self.stop_btn.config(state="normal")
         self.pick_health_btn.config(state="disabled")
         self.pick_map_btn.config(state="disabled")
-        self.pick_hamburger_btn.config(state="disabled")
         self.pick_leave_btn.config(state="disabled")
+        self.pick_confirm_btn.config(state="disabled")
         self.webhook_entry.config(state="disabled")
         self.ping_cb.config(state="disabled")
         self.com_dropdown.config(state="disabled")
@@ -988,8 +944,8 @@ class App(tk.Tk):
             self, webhook, ping, com_port,
             self.health_x, self.health_y, self.health_color,
             self.map_exit_x, self.map_exit_y, self.map_exit_color,
-            self.hamburger_x, self.hamburger_y, self.hamburger_color,
             self.leave_x, self.leave_y, self.leave_color,
+            self.confirm_x, self.confirm_y, self.confirm_color,
         )
         self.bot_thread.daemon = True
         self.bot_thread.start()
