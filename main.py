@@ -15,7 +15,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.2.6"
+CURRENT_VERSION = "1.2.7"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -31,8 +31,8 @@ AFK_PULSE_MIN = 3.0
 AFK_PULSE_MAX = 8.0
 GRACE_PERIOD = 15.0
 STUCK_TIMEOUT = 180
-MATCH_LEAVE_AFTER = 8 * 60          # seconds in match before leaving
-LEAVE_ATTEMPT_INTERVAL = 15.0        # retry every 15s if leave failed
+MATCH_LEAVE_AFTER = 8 * 60
+LEAVE_ATTEMPT_INTERVAL = 15.0
 
 class State(Enum):
     UNKNOWN = 0
@@ -47,6 +47,7 @@ class FortniteBot(threading.Thread):
     def __init__(self, app, webhook_url, ping_on_error, com_port,
                  health_x, health_y, health_color,
                  map_exit_x, map_exit_y, map_exit_color,
+                 hamburger_x, hamburger_y, hamburger_color,
                  leave_x, leave_y, leave_color,
                  confirm_x, confirm_y, confirm_color):
         super().__init__()
@@ -60,6 +61,9 @@ class FortniteBot(threading.Thread):
         self.map_exit_x = map_exit_x
         self.map_exit_y = map_exit_y
         self.map_exit_color = tuple(map_exit_color)
+        self.hamburger_x = hamburger_x
+        self.hamburger_y = hamburger_y
+        self.hamburger_color = tuple(hamburger_color)
         self.leave_x = leave_x
         self.leave_y = leave_y
         self.leave_color = tuple(leave_color)
@@ -101,6 +105,13 @@ class FortniteBot(threading.Thread):
                 requests.post(self.webhook_url, data=payload, timeout=10)
         except Exception as e:
             self.log(f"[!] Webhook failed: {e}")
+
+    def click_at(self, x, y):
+        self.pico.moveTo(x, y)
+        time.sleep(0.15)
+        self.pico.mouseDown()
+        time.sleep(0.08)
+        self.pico.mouseUp()
 
     def run(self):
         self.log("[*] Starting Bot Thread...")
@@ -222,11 +233,7 @@ class FortniteBot(threading.Thread):
                     if now - self.last_recovery_time > 5.0:
                         if self.map_exit_x > 0 and self.map_exit_y > 0 and self.check_map_exit(frame):
                             self.log("  [recovery] map exit visible, clicking")
-                            self.pico.moveTo(self.map_exit_x, self.map_exit_y)
-                            time.sleep(0.15)
-                            self.pico.mouseDown()
-                            time.sleep(0.08)
-                            self.pico.mouseUp()
+                            self.click_at(self.map_exit_x, self.map_exit_y)
                         self.last_recovery_time = now
 
                 time.sleep(1.0 / SCAN_FPS)
@@ -245,31 +252,40 @@ class FortniteBot(threading.Thread):
         self.app.ui_callback("enable_ui")
 
     def leave_match(self):
+        # 1. open pause menu with Esc
         self.log("  [leave] pressing ESC")
         self.pico.press("esc")
         time.sleep(1.8)
 
+        # 2. click the hamburger icon
         frame = self.screen.grab()
-        if self.leave_x > 0 and self.leave_y > 0 and self.check_leave_button(frame):
-            self.log(f"  [leave] clicking leave button at ({self.leave_x}, {self.leave_y})")
-            self.pico.moveTo(self.leave_x, self.leave_y)
-            time.sleep(0.15)
-            self.pico.mouseDown()
-            time.sleep(0.08)
-            self.pico.mouseUp()
-            time.sleep(1.8)
+        if self.hamburger_x > 0 and self.hamburger_y > 0 and self.check_hamburger(frame):
+            self.log(f"  [leave] clicking hamburger at ({self.hamburger_x}, {self.hamburger_y})")
+            self.click_at(self.hamburger_x, self.hamburger_y)
+            time.sleep(1.0)
         else:
-            self.log("  [leave] leave button not visible after ESC (check leave pixel + firmware ESC)")
+            self.log("  [leave] hamburger icon not visible after ESC")
             return
 
+        # 3. click Return to Lobby button
         frame = self.screen.grab()
+        if self.leave_x > 0 and self.leave_y > 0 and self.check_leave_button(frame):
+            self.log(f"  [leave] clicking Return to Lobby at ({self.leave_x}, {self.leave_y})")
+            self.click_at(self.leave_x, self.leave_y)
+            time.sleep(2.0)
+        else:
+            self.log("  [leave] Return to Lobby button not visible after hamburger click")
+            return
+
+        # 4. confirm dialog (may not appear if returning from pre-game)
+        frame = self.screen.grab()
+        if "play" in self.templates and self.find_template(frame, self.templates["play"]):
+            self.log("  [leave] already in lobby, no confirm needed")
+            return
+
         if self.confirm_x > 0 and self.confirm_y > 0 and self.check_confirm_button(frame):
             self.log(f"  [leave] clicking confirm at ({self.confirm_x}, {self.confirm_y})")
-            self.pico.moveTo(self.confirm_x, self.confirm_y)
-            time.sleep(0.15)
-            self.pico.mouseDown()
-            time.sleep(0.08)
-            self.pico.mouseUp()
+            self.click_at(self.confirm_x, self.confirm_y)
             time.sleep(2.5)
         else:
             self.log("  [leave] confirm not visible by pixel, pressing Enter as fallback")
@@ -343,9 +359,7 @@ class FortniteBot(threading.Thread):
 
                     if self.map_exit_x > 0 and self.map_exit_y > 0 and self.check_map_exit(frame):
                         self.log(f"  [bot] clicking map exit at ({self.map_exit_x}, {self.map_exit_y})")
-                        self.pico.moveTo(self.map_exit_x, self.map_exit_y)
-                        time.sleep(0.15)
-                        self.pico.click()
+                        self.click_at(self.map_exit_x, self.map_exit_y)
                         time.sleep(1.5)
                         frame = self.screen.grab()
                         if self.check_health_pixel(frame, self.health_x, self.health_y):
@@ -357,9 +371,7 @@ class FortniteBot(threading.Thread):
                         if match:
                             cx, cy, conf = match
                             self.log(f"  [bot] clicking exit template at ({cx}, {cy})")
-                            self.pico.moveTo(cx, cy)
-                            time.sleep(0.15)
-                            self.pico.click()
+                            self.click_at(cx, cy)
                             time.sleep(1.5)
                             map_closed = True
                             break
@@ -430,6 +442,9 @@ class FortniteBot(threading.Thread):
 
     def check_map_exit(self, screen_bgr, tolerance=40):
         return self._pixel_matches(screen_bgr, self.map_exit_x, self.map_exit_y, self.map_exit_color, tolerance)
+
+    def check_hamburger(self, screen_bgr, tolerance=40):
+        return self._pixel_matches(screen_bgr, self.hamburger_x, self.hamburger_y, self.hamburger_color, tolerance)
 
     def check_leave_button(self, screen_bgr, tolerance=40):
         return self._pixel_matches(screen_bgr, self.leave_x, self.leave_y, self.leave_color, tolerance)
@@ -592,7 +607,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Fortnite Auto-Requeue v{CURRENT_VERSION}")
-        self.geometry("580x820")
+        self.geometry("580x880")
         self.configure(bg="#2b2b2b")
         self.bot_thread = None
 
@@ -625,6 +640,7 @@ class App(tk.Tk):
         coords = tk.Frame(self, bg="#2b2b2b")
         coords.pack(pady=10, fill="x", padx=20)
 
+        # health
         hr = tk.Frame(coords, bg="#2b2b2b")
         hr.pack(fill="x", pady=3)
         tk.Label(hr, text="Health Pixel:", bg="#2b2b2b", fg="white",
@@ -642,6 +658,7 @@ class App(tk.Tk):
         self.pick_health_btn = ttk.Button(hr, text="Pick", command=self.open_health_picker)
         self.pick_health_btn.pack(side="left", padx=(6, 0))
 
+        # map exit
         mr = tk.Frame(coords, bg="#2b2b2b")
         mr.pack(fill="x", pady=3)
         tk.Label(mr, text="Map Exit:", bg="#2b2b2b", fg="white",
@@ -659,9 +676,28 @@ class App(tk.Tk):
         self.pick_map_btn = ttk.Button(mr, text="Pick", command=self.open_map_picker)
         self.pick_map_btn.pack(side="left", padx=(6, 0))
 
+        # hamburger
+        hr2 = tk.Frame(coords, bg="#2b2b2b")
+        hr2.pack(fill="x", pady=3)
+        tk.Label(hr2, text="Hamburger Icon:", bg="#2b2b2b", fg="white",
+                 font=("Segoe UI", 10), width=14, anchor="w").pack(side="left")
+        self.hamburger_x_var = tk.StringVar()
+        self.hamburger_y_var = tk.StringVar()
+        self.hamburger_r_var = tk.StringVar()
+        self.hamburger_g_var = tk.StringVar()
+        self.hamburger_b_var = tk.StringVar()
+        self._entry(hr2, "X", self.hamburger_x_var, width=6)
+        self._entry(hr2, "Y", self.hamburger_y_var, width=6)
+        self._entry(hr2, "R", self.hamburger_r_var, width=4)
+        self._entry(hr2, "G", self.hamburger_g_var, width=4)
+        self._entry(hr2, "B", self.hamburger_b_var, width=4)
+        self.pick_hamburger_btn = ttk.Button(hr2, text="Pick", command=self.open_hamburger_picker)
+        self.pick_hamburger_btn.pack(side="left", padx=(6, 0))
+
+        # return to lobby
         lr = tk.Frame(coords, bg="#2b2b2b")
         lr.pack(fill="x", pady=3)
-        tk.Label(lr, text="Leave Button:", bg="#2b2b2b", fg="white",
+        tk.Label(lr, text="Return to Lobby:", bg="#2b2b2b", fg="white",
                  font=("Segoe UI", 10), width=14, anchor="w").pack(side="left")
         self.leave_x_var = tk.StringVar()
         self.leave_y_var = tk.StringVar()
@@ -676,6 +712,7 @@ class App(tk.Tk):
         self.pick_leave_btn = ttk.Button(lr, text="Pick", command=self.open_leave_picker)
         self.pick_leave_btn.pack(side="left", padx=(6, 0))
 
+        # confirm
         cr = tk.Frame(coords, bg="#2b2b2b")
         cr.pack(fill="x", pady=3)
         tk.Label(cr, text="Confirm Leave:", bg="#2b2b2b", fg="white",
@@ -719,6 +756,9 @@ class App(tk.Tk):
         self.map_exit_x = 2401
         self.map_exit_y = 1028
         self.map_exit_color = [255, 255, 255]
+        self.hamburger_x = 0
+        self.hamburger_y = 0
+        self.hamburger_color = [200, 200, 200]
         self.leave_x = 0
         self.leave_y = 0
         self.leave_color = [200, 200, 200]
@@ -750,6 +790,11 @@ class App(tk.Tk):
         self.map_r_var.set(str(self.map_exit_color[0]))
         self.map_g_var.set(str(self.map_exit_color[1]))
         self.map_b_var.set(str(self.map_exit_color[2]))
+        self.hamburger_x_var.set(str(self.hamburger_x))
+        self.hamburger_y_var.set(str(self.hamburger_y))
+        self.hamburger_r_var.set(str(self.hamburger_color[0]))
+        self.hamburger_g_var.set(str(self.hamburger_color[1]))
+        self.hamburger_b_var.set(str(self.hamburger_color[2]))
         self.leave_x_var.set(str(self.leave_x))
         self.leave_y_var.set(str(self.leave_y))
         self.leave_r_var.set(str(self.leave_color[0]))
@@ -774,6 +819,9 @@ class App(tk.Tk):
         self.map_exit_x = _i(self.map_x_var)
         self.map_exit_y = _i(self.map_y_var)
         self.map_exit_color = [_i(self.map_r_var, 255), _i(self.map_g_var, 255), _i(self.map_b_var, 255)]
+        self.hamburger_x = _i(self.hamburger_x_var)
+        self.hamburger_y = _i(self.hamburger_y_var)
+        self.hamburger_color = [_i(self.hamburger_r_var, 200), _i(self.hamburger_g_var, 200), _i(self.hamburger_b_var, 200)]
         self.leave_x = _i(self.leave_x_var)
         self.leave_y = _i(self.leave_y_var)
         self.leave_color = [_i(self.leave_r_var, 200), _i(self.leave_g_var, 200), _i(self.leave_b_var, 200)]
@@ -809,10 +857,24 @@ class App(tk.Tk):
         self._refresh_fields()
         self.auto_save()
 
+    def open_hamburger_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_hamburger_picked, grab_color=True,
+                         hint="Press ESC in-game first. Then click the three-lines hamburger icon")
+
+    def set_hamburger_picked(self, r):
+        self.deiconify()
+        self.hamburger_x = r["x"]
+        self.hamburger_y = r["y"]
+        if "r" in r:
+            self.hamburger_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
     def open_leave_picker(self):
         self.withdraw()
         CoordinatePicker(self, self.set_leave_picked, grab_color=True,
-                         hint="Click the 'Leave Match' button in the pause menu")
+                         hint="Open the hamburger menu, then click the 'Return to Lobby' button")
 
     def set_leave_picked(self, r):
         self.deiconify()
@@ -851,6 +913,9 @@ class App(tk.Tk):
                 "map_exit_x": self.map_exit_x,
                 "map_exit_y": self.map_exit_y,
                 "map_exit_color": self.map_exit_color,
+                "hamburger_x": self.hamburger_x,
+                "hamburger_y": self.hamburger_y,
+                "hamburger_color": self.hamburger_color,
                 "leave_x": self.leave_x,
                 "leave_y": self.leave_y,
                 "leave_color": self.leave_color,
@@ -877,6 +942,9 @@ class App(tk.Tk):
                 self.map_exit_x = config.get("map_exit_x", 2401)
                 self.map_exit_y = config.get("map_exit_y", 1028)
                 self.map_exit_color = config.get("map_exit_color", [255, 255, 255])
+                self.hamburger_x = config.get("hamburger_x", 0)
+                self.hamburger_y = config.get("hamburger_y", 0)
+                self.hamburger_color = config.get("hamburger_color", [200, 200, 200])
                 self.leave_x = config.get("leave_x", 0)
                 self.leave_y = config.get("leave_y", 0)
                 self.leave_color = config.get("leave_color", [200, 200, 200])
@@ -908,6 +976,7 @@ class App(tk.Tk):
             self.stop_btn.config(state="disabled")
             self.pick_health_btn.config(state="normal")
             self.pick_map_btn.config(state="normal")
+            self.pick_hamburger_btn.config(state="normal")
             self.pick_leave_btn.config(state="normal")
             self.pick_confirm_btn.config(state="normal")
             self.webhook_entry.config(state="normal")
@@ -930,6 +999,7 @@ class App(tk.Tk):
         self.stop_btn.config(state="normal")
         self.pick_health_btn.config(state="disabled")
         self.pick_map_btn.config(state="disabled")
+        self.pick_hamburger_btn.config(state="disabled")
         self.pick_leave_btn.config(state="disabled")
         self.pick_confirm_btn.config(state="disabled")
         self.webhook_entry.config(state="disabled")
@@ -940,6 +1010,7 @@ class App(tk.Tk):
             self, webhook, ping, com_port,
             self.health_x, self.health_y, self.health_color,
             self.map_exit_x, self.map_exit_y, self.map_exit_color,
+            self.hamburger_x, self.hamburger_y, self.hamburger_color,
             self.leave_x, self.leave_y, self.leave_color,
             self.confirm_x, self.confirm_y, self.confirm_color,
         )
