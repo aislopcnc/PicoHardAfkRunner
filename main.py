@@ -18,7 +18,7 @@ import subprocess
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.0.9"
+CURRENT_VERSION = "1.1.0"
 
 try:
     GITHUB_RAW_URL = LOADER_URL
@@ -39,6 +39,20 @@ AFK_PULSE_MIN = 3.0
 AFK_PULSE_MAX = 8.0        
 GRACE_PERIOD = 15.0        
 STUCK_TIMEOUT = 180        
+
+def get_remote_version(code):
+    # Try regex first
+    match = re.search(r'CURRENT_VERSION\s*=\s*[\'"]([^\'"]+)[\'"]', code)
+    if match:
+        return match.group(1)
+    
+    # Fallback: scan the first 50 lines for the specific line
+    for line in code.splitlines()[:50]:
+        if "CURRENT_VERSION" in line:
+            parts = line.split("=")
+            if len(parts) >= 2:
+                return parts[1].strip().strip('"').strip("'")
+    return None
 
 class State(Enum):
     UNKNOWN = 0
@@ -494,13 +508,11 @@ class App(tk.Tk):
                 with urllib.request.urlopen(req, timeout=10) as response:
                     remote_code = response.read().decode('utf-8')
                 
-                match = re.search(r'CURRENT_VERSION\s*=\s*"([^"]+)"', remote_code)
-                if match:
-                    remote_version = match.group(1)
-                    if remote_version != CURRENT_VERSION:
-                        self.ui_callback("log", f"[*] Update found on GitHub: {remote_version}. Will apply when in lobby.")
-                        self.pending_update = True
-                        break 
+                remote_version = get_remote_version(remote_code)
+                if remote_version and remote_version != CURRENT_VERSION:
+                    self.ui_callback("log", f"[*] Update found on GitHub: {remote_version}. Will apply when in lobby.")
+                    self.pending_update = True
+                    break 
             except Exception as e:
                 self.ui_callback("log", f"[!] Auto-update check failed: {e}")
             time.sleep(1800)
@@ -516,9 +528,8 @@ class App(tk.Tk):
             with urllib.request.urlopen(req, timeout=10) as response:
                 remote_code = response.read().decode('utf-8')
             
-            match = re.search(r'CURRENT_VERSION\s*=\s*"([^"]+)"', remote_code)
-            if match:
-                remote_version = match.group(1)
+            remote_version = get_remote_version(remote_code)
+            if remote_version:
                 if remote_version != CURRENT_VERSION:
                     self.ui_callback("log", f"[*] Update found: {remote_version}.")
                     self.pending_update = True
