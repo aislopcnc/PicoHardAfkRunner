@@ -726,4 +726,230 @@ class App(tk.Tk):
         self.load_config()
 
         try:
-           
+            keyboard.add_hotkey('f8', self.stop_bot)
+        except Exception as e:
+            print(f"Failed to bind F8: {e}")
+
+    def _entry(self, parent, label, var, width=6):
+        tk.Label(parent, text=label, bg="#2b2b2b", fg="white",
+                 font=("Segoe UI", 10)).pack(side="left", padx=(4, 0))
+        tk.Entry(parent, textvariable=var, width=width,
+                 bg="#1e1e1e", fg="white", insertbackground="white").pack(side="left", padx=(2, 2))
+
+    def _refresh_fields(self):
+        self.health_x_var.set(str(self.health_x))
+        self.health_y_var.set(str(self.health_y))
+        self.health_r_var.set(str(self.health_color[0]))
+        self.health_g_var.set(str(self.health_color[1]))
+        self.health_b_var.set(str(self.health_color[2]))
+        self.map_x_var.set(str(self.map_exit_x))
+        self.map_y_var.set(str(self.map_exit_y))
+        self.map_r_var.set(str(self.map_exit_color[0]))
+        self.map_g_var.set(str(self.map_exit_color[1]))
+        self.map_b_var.set(str(self.map_exit_color[2]))
+        self.hamburger_x_var.set(str(self.hamburger_x))
+        self.hamburger_y_var.set(str(self.hamburger_y))
+        self.hamburger_r_var.set(str(self.hamburger_color[0]))
+        self.hamburger_g_var.set(str(self.hamburger_color[1]))
+        self.hamburger_b_var.set(str(self.hamburger_color[2]))
+        self.leave_x_var.set(str(self.leave_x))
+        self.leave_y_var.set(str(self.leave_y))
+        self.leave_r_var.set(str(self.leave_color[0]))
+        self.leave_g_var.set(str(self.leave_color[1]))
+        self.leave_b_var.set(str(self.leave_color[2]))
+
+    def _read_fields(self):
+        def _i(var, default=0):
+            try:
+                return int(var.get())
+            except Exception:
+                return default
+
+        self.health_x = _i(self.health_x_var)
+        self.health_y = _i(self.health_y_var)
+        self.health_color = [_i(self.health_r_var, 255), _i(self.health_g_var, 255), _i(self.health_b_var, 255)]
+        self.map_exit_x = _i(self.map_x_var)
+        self.map_exit_y = _i(self.map_y_var)
+        self.map_exit_color = [_i(self.map_r_var, 255), _i(self.map_g_var, 255), _i(self.map_b_var, 255)]
+        self.hamburger_x = _i(self.hamburger_x_var)
+        self.hamburger_y = _i(self.hamburger_y_var)
+        self.hamburger_color = [_i(self.hamburger_r_var, 200), _i(self.hamburger_g_var, 200), _i(self.hamburger_b_var, 200)]
+        self.leave_x = _i(self.leave_x_var)
+        self.leave_y = _i(self.leave_y_var)
+        self.leave_color = [_i(self.leave_r_var, 200), _i(self.leave_g_var, 200), _i(self.leave_b_var, 200)]
+
+    def open_health_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_health_picked, grab_color=True,
+                         hint="Click the solid white health/shield icon")
+
+    def set_health_picked(self, r):
+        self.deiconify()
+        self.health_x = r["x"]
+        self.health_y = r["y"]
+        if "r" in r:
+            self.health_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
+    def open_map_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_map_picked, grab_color=True,
+                         hint="Click the map 'exit' close button")
+
+    def set_map_picked(self, r):
+        self.deiconify()
+        self.map_exit_x = r["x"]
+        self.map_exit_y = r["y"]
+        if "r" in r:
+            self.map_exit_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
+    def open_hamburger_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_hamburger_picked, grab_color=True,
+                         hint="Press ESC in-game first. Then click the three-lines hamburger icon")
+
+    def set_hamburger_picked(self, r):
+        self.deiconify()
+        self.hamburger_x = r["x"]
+        self.hamburger_y = r["y"]
+        if "r" in r:
+            self.hamburger_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
+    def open_leave_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_leave_picked, grab_color=True,
+                         hint="Open the hamburger menu, then click the 'Return to Lobby' button")
+
+    def set_leave_picked(self, r):
+        self.deiconify()
+        self.leave_x = r["x"]
+        self.leave_y = r["y"]
+        if "r" in r:
+            self.leave_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
+    def auto_save(self, *args):
+        self._read_fields()
+        try:
+            config = {
+                "config_version": CURRENT_VERSION,
+                "webhook": self.webhook_var.get().strip(),
+                "ping": bool(self.ping_var.get()),
+                "com_port": self.com_var.get(),
+                "health_x": self.health_x,
+                "health_y": self.health_y,
+                "health_color": self.health_color,
+                "map_exit_x": self.map_exit_x,
+                "map_exit_y": self.map_exit_y,
+                "map_exit_color": self.map_exit_color,
+                "hamburger_x": self.hamburger_x,
+                "hamburger_y": self.hamburger_y,
+                "hamburger_color": self.hamburger_color,
+                "leave_x": self.leave_x,
+                "leave_y": self.leave_y,
+                "leave_color": self.leave_color,
+            }
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(config, f, indent=2)
+        except Exception:
+            pass
+
+    def load_config(self):
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    config = json.load(f)
+                self.webhook_var.set(config.get("webhook", ""))
+                self.ping_var.set(config.get("ping", True))
+                self.com_var.set(config.get("com_port", "COM3"))
+                self.health_x = config.get("health_x", 52)
+                self.health_y = config.get("health_y", 1002)
+                self.health_color = config.get("health_color", [254, 252, 253])
+                self.map_exit_x = config.get("map_exit_x", 2401)
+                self.map_exit_y = config.get("map_exit_y", 1028)
+                self.map_exit_color = config.get("map_exit_color", [255, 255, 255])
+                self.hamburger_x = config.get("hamburger_x", 0)
+                self.hamburger_y = config.get("hamburger_y", 0)
+                self.hamburger_color = config.get("hamburger_color", [200, 200, 200])
+                self.leave_x = config.get("leave_x", 0)
+                self.leave_y = config.get("leave_y", 0)
+                self.leave_color = config.get("leave_color", [200, 200, 200])
+            except Exception as e:
+                print(f"Failed to load config: {e}")
+
+        self._refresh_fields()
+        self.auto_save()
+
+    def ui_callback(self, action, data=None):
+        self.after(0, self._process_ui_update, action, data)
+
+    def _process_ui_update(self, action, data):
+        if action == "log":
+            self.log_box.config(state="normal")
+            self.log_box.insert("end", str(data) + "\n")
+            self.log_box.see("end")
+            self.log_box.config(state="disabled")
+        elif action == "status":
+            color = "#4caf50" if data == "Running" else ("#f44336" if "Error" in data else "#aaaaaa")
+            self.status_label.config(text=f"Status: {data}", foreground=color)
+        elif action == "games":
+            self.games_label.config(text=f"Games Played: {data}")
+        elif action == "enable_ui":
+            self.start_btn.config(state="normal")
+            self.stop_btn.config(state="disabled")
+            self.pick_health_btn.config(state="normal")
+            self.pick_map_btn.config(state="normal")
+            self.pick_hamburger_btn.config(state="normal")
+            self.pick_leave_btn.config(state="normal")
+            self.webhook_entry.config(state="normal")
+            self.ping_cb.config(state="normal")
+            self.com_dropdown.config(state="readonly")
+
+    def start_bot(self):
+        self._read_fields()
+        self.auto_save()
+
+        webhook = self.webhook_var.get().strip()
+        ping = self.ping_var.get()
+        com_port = self.com_var.get()
+
+        if webhook and not webhook.startswith("https://discord.com/api/webhooks/"):
+            messagebox.showerror("Error", "Please enter a valid Discord Webhook URL.")
+            return
+
+        self.start_btn.config(state="disabled")
+        self.stop_btn.config(state="normal")
+        self.pick_health_btn.config(state="disabled")
+        self.pick_map_btn.config(state="disabled")
+        self.pick_hamburger_btn.config(state="disabled")
+        self.pick_leave_btn.config(state="disabled")
+        self.webhook_entry.config(state="disabled")
+        self.ping_cb.config(state="disabled")
+        self.com_dropdown.config(state="disabled")
+
+        self.bot_thread = FortniteBot(
+            self, webhook, ping, com_port,
+            self.health_x, self.health_y, self.health_color,
+            self.map_exit_x, self.map_exit_y, self.map_exit_color,
+            self.hamburger_x, self.hamburger_y, self.hamburger_color,
+            self.leave_x, self.leave_y, self.leave_color,
+        )
+        self.bot_thread.daemon = True
+        self.bot_thread.start()
+
+    def stop_bot(self):
+        if self.bot_thread and self.bot_thread.running:
+            self.bot_thread.running = False
+            self.stop_btn.config(state="disabled")
+            self.ui_callback("status", "Stopping...")
+
+
+if __name__ == "__main__":
+    app = App()
+    app.mainloop()
