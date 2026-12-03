@@ -14,11 +14,11 @@ import requests
 import urllib.request
 import re
 import keyboard
-import subprocess
+import ctypes
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.1.0"
+CURRENT_VERSION = "1.1.1"
 
 try:
     GITHUB_RAW_URL = LOADER_URL
@@ -41,12 +41,9 @@ GRACE_PERIOD = 15.0
 STUCK_TIMEOUT = 180        
 
 def get_remote_version(code):
-    # Try regex first
     match = re.search(r'CURRENT_VERSION\s*=\s*[\'"]([^\'"]+)[\'"]', code)
     if match:
         return match.group(1)
-    
-    # Fallback: scan the first 50 lines for the specific line
     for line in code.splitlines()[:50]:
         if "CURRENT_VERSION" in line:
             parts = line.split("=")
@@ -160,7 +157,7 @@ class FortniteBot(threading.Thread):
                 if (self.state == State.LOBBY or self.state == State.RESULTS) and self.app.pending_update:
                     self.log("[*] Applying update and restarting...")
                     self.app.destroy()
-                    subprocess.Popen([sys.executable])
+                    ctypes.windll.shell32.ShellExecuteW(None, "open", sys.executable, "", None, 1)
                     os._exit(0)
 
                 if time.time() - self.last_state_change > STUCK_TIMEOUT and self.state != State.IN_MATCH:
@@ -539,7 +536,7 @@ class App(tk.Tk):
                     else:
                         self.ui_callback("log", "[*] Applying update and restarting...")
                         self.after(0, self.destroy)
-                        subprocess.Popen([sys.executable])
+                        ctypes.windll.shell32.ShellExecuteW(None, "open", sys.executable, "", None, 1)
                         os._exit(0)
                 else:
                     self.ui_callback("log", "[*] Software is up to date.")
