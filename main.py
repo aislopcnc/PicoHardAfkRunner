@@ -16,7 +16,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.2.9"
+CURRENT_VERSION = "1.3.0"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -35,7 +35,6 @@ STUCK_TIMEOUT = 180
 MATCH_LEAVE_AFTER = 8 * 60
 LEAVE_ATTEMPT_INTERVAL = 15.0
 
-# force physical pixels for GetCursorPos — matches mss capture coords
 try:
     ctypes.windll.user32.SetProcessDPIAware()
 except Exception:
@@ -110,7 +109,10 @@ class FortniteBot(threading.Thread):
             self.log(f"[!] Webhook failed: {e}")
 
     def click_at(self, x, y):
+        before = self.pico._cursor_pos()
         self.pico.moveTo(x, y)
+        after = self.pico._cursor_pos()
+        self.log(f"  [click] cursor ({before[0]},{before[1]}) -> ({after[0]},{after[1]}) target=({x},{y})")
         time.sleep(0.15)
         self.pico.mouseDown()
         time.sleep(0.08)
@@ -437,18 +439,87 @@ class _POINT(ctypes.Structure):
 
 class PicoHID:
     def __init__(self, port):
-        self.ser = serial.Serial(port, 115200, timeout=1)
-        time.sleep(2)
-        self.ser.reset_input_buffer()
+        self._port = port
         self._lock = threading.Lock()
+        self._consecutive_failures = 0
+        self.ser = self._open_port()
 
-    def _send(self, cmd):
+        # read anything pending (e.g. boot "Pico HID Ready") for diagnostics
         try:
-            with self._lock:
-                self.ser.write((json.dumps(cmd) + '\n').encode())
-                self.ser.flush()
+            self.ser.timeout = 0.3
+            pending = self.ser.read(1024)
+            if pending:
+                txt = pending.decode(errors="ignore").strip()
+                print(f"[*] Pico said: {txt}")
+            self.ser.timeout = 1
         except Exception:
             pass
+
+        # end-to-end verify: move cursor to screen center, confirm it arrived
+        try:
+            sw = ctypes.windll.user32.GetSystemMetrics(0)
+            sh = ctypes.windll.user32.GetSystemMetrics(1)
+            cx_target, cy_target = sw // 2, sh // 2
+            self.moveTo(cx_target, cy_target)
+            time.sleep(0.15)
+            ax, ay = self._cursor_pos()
+            if abs(ax - cx_target) > 25 or abs(ay - cy_target) > 25:
+                raise RuntimeError(
+                    f"cursor verification failed: expected ≈({cx_target},{cy_target}), got ({ax},{ay}). "
+                    f"Pico is not responding to serial commands — check that code.py is running and DTR reset is not breaking the handle."
+                )
+            print(f"[*] Pico handshake OK — cursor moved to ({ax},{ay})")
+        except RuntimeError:
+            raise
+        except Exception as e:
+            raise RuntimeError(f"handshake error: {e}")
+
+    def _open_port(self):
+        # open with DTR/RTS low so CircuitPython doesn't reset on connect.
+        # if it resets, the COM handle goes stale and all writes silently fail.
+        try:
+            s = serial.Serial()
+            s.port = self._port
+            s.baudrate = 115200
+            s.timeout = 1
+            s.dsrdtr = False
+            s.rtscts = False
+            s.xonxoff = False
+            s.dtr = False
+            s.rts = False
+            s.open()
+        except Exception:
+            # fallback — plain open. if this path is taken the handshake will
+            # probably fail and raise, which surfaces the real error to the UI
+            s = serial.Serial(self._port, 115200, timeout=1)
+
+        time.sleep(0.3)
+        try:
+            s.dtr = False
+            s.rts = False
+        except Exception:
+            pass
+        time.sleep(1.0)
+        try:
+            s.reset_input_buffer()
+            s.reset_output_buffer()
+        except Exception:
+            pass
+        return s
+
+    def _send(self, cmd):
+        payload = (json.dumps(cmd) + '\n').encode()
+        with self._lock:
+            try:
+                self.ser.write(payload)
+                self.ser.flush()
+                self._consecutive_failures = 0
+            except Exception as e:
+                self._consecutive_failures += 1
+                if self._consecutive_failures == 1:
+                    print(f"[!] serial write failed: {e}")
+                if self._consecutive_failures >= 5:
+                    print(f"[!] serial has failed {self._consecutive_failures} times in a row — Pico may be disconnected")
 
     def _cursor_pos(self):
         pt = _POINT()
@@ -476,7 +547,6 @@ class PicoHID:
             if abs(dx) <= 2 and abs(dy) <= 2:
                 return
 
-            # firmware clamps each move to ±127, so chunk the delta
             while dx != 0 or dy != 0:
                 sx = max(-127, min(127, dx))
                 sy = max(-127, min(127, dy))
