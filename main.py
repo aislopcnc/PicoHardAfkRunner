@@ -16,7 +16,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.3.1"
+CURRENT_VERSION = "1.3.2"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -167,7 +167,6 @@ class FortniteBot(threading.Thread):
                     self.log(f"[state] {prev_state.name} -> {self.state.name}")
                     self.last_state_change = time.time()
 
-                    # match timer — survives UNKNOWN flaps, resets only on true new match
                     if self.state == State.IN_MATCH:
                         if self.match_start_time == 0 or prev_state in (State.LOBBY, State.QUEUEING):
                             self.match_start_time = time.time()
@@ -789,9 +788,10 @@ class App(tk.Tk):
         self.load_config()
 
         try:
-            keyboard.add_hotkey('f8', self.stop_bot)
+            keyboard.add_hotkey('f7', lambda: self.after(0, self.start_bot))
+            keyboard.add_hotkey('f8', lambda: self.after(0, self.stop_bot))
         except Exception as e:
-            print(f"Failed to bind F8: {e}")
+            print(f"Failed to bind hotkeys: {e}")
 
     def _entry(self, parent, label, var, width=6):
         tk.Label(parent, text=label, bg="#2b2b2b", fg="white",
@@ -975,6 +975,9 @@ class App(tk.Tk):
             self.com_dropdown.config(state="readonly")
 
     def start_bot(self):
+        if self.bot_thread and self.bot_thread.is_alive():
+            return
+
         self._read_fields()
         self.auto_save()
 
