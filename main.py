@@ -16,7 +16,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.3.2"
+CURRENT_VERSION = "1.3.3"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -461,23 +461,31 @@ class PicoHID:
         except Exception:
             pass
 
+        # best-effort cursor verification — soft failure so remote-desktop
+        # touch-release jitter doesn't block startup
         try:
             sw = ctypes.windll.user32.GetSystemMetrics(0)
             sh = ctypes.windll.user32.GetSystemMetrics(1)
             cx_target, cy_target = sw // 2, sh // 2
-            self.moveTo(cx_target, cy_target)
-            time.sleep(0.15)
-            ax, ay = self._cursor_pos()
-            if abs(ax - cx_target) > 25 or abs(ay - cy_target) > 25:
-                raise RuntimeError(
-                    f"cursor verification failed: expected ≈({cx_target},{cy_target}), got ({ax},{ay}). "
-                    f"Pico is not responding to serial commands — check that code.py is running and DTR reset is not breaking the handle."
-                )
-            print(f"[*] Pico handshake OK — cursor moved to ({ax},{ay})")
-        except RuntimeError:
-            raise
+            ok = False
+            for _ in range(4):
+                try:
+                    self.moveTo(cx_target, cy_target)
+                    time.sleep(0.2)
+                    ax, ay = self._cursor_pos()
+                    if abs(ax - cx_target) <= 30 and abs(ay - cy_target) <= 30:
+                        print(f"[*] Pico handshake OK — cursor moved to ({ax},{ay})")
+                        ok = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            if not ok:
+                ax, ay = self._cursor_pos()
+                print(f"[!] Pico handshake warning — cursor at ({ax},{ay}), "
+                      f"expected ≈({cx_target},{cy_target}). Continuing anyway.")
         except Exception as e:
-            raise RuntimeError(f"handshake error: {e}")
+            print(f"[!] Pico handshake error: {e} — continuing anyway")
 
     def _open_port(self):
         try:
