@@ -16,7 +16,7 @@ import keyboard
 from enum import Enum
 
 # ── Config ──────────────────────────────────────────────────────────
-CURRENT_VERSION = "1.3.3"
+CURRENT_VERSION = "1.3.4"
 
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = os.path.dirname(sys.executable)
@@ -54,7 +54,8 @@ class FortniteBot(threading.Thread):
                  health_x, health_y, health_color,
                  map_exit_x, map_exit_y, map_exit_color,
                  hamburger_x, hamburger_y, hamburger_color,
-                 leave_x, leave_y, leave_color):
+                 leave_x, leave_y, leave_color,
+                 claim_x, claim_y, claim_color):
         super().__init__()
         self.app = app
         self.webhook_url = webhook_url
@@ -72,6 +73,9 @@ class FortniteBot(threading.Thread):
         self.leave_x = leave_x
         self.leave_y = leave_y
         self.leave_color = tuple(leave_color)
+        self.claim_x = claim_x
+        self.claim_y = claim_y
+        self.claim_color = tuple(claim_color)
 
         self.running = True
         self.games_played = 0
@@ -85,6 +89,7 @@ class FortniteBot(threading.Thread):
         self.last_recovery_time = 0
         self.match_start_time = 0
         self.last_leave_attempt = 0
+        self.last_claim_time = 0
         self.templates = {}
         self.screen = None
 
@@ -187,6 +192,17 @@ class FortniteBot(threading.Thread):
                     self.app.ui_callback("status", "Stuck - Stopped")
                     self.running = False
                     break
+
+                # high-priority: claim-all button anywhere outside a match
+                if (self.state != State.IN_MATCH
+                        and self.claim_x > 0 and self.claim_y > 0
+                        and time.time() - self.last_claim_time > 1.0
+                        and self.check_claim_all(frame)):
+                    self.log("  [claim] Clicking Claim All")
+                    self.click_at(self.claim_x, self.claim_y)
+                    self.last_claim_time = time.time()
+                    time.sleep(0.5)
+                    continue
 
                 if self.state == State.LOBBY:
                     if time.time() - self.last_click_time > 5.0:
@@ -438,6 +454,9 @@ class FortniteBot(threading.Thread):
     def check_leave_button(self, screen_bgr, tolerance=40):
         return self._pixel_matches(screen_bgr, self.leave_x, self.leave_y, self.leave_color, tolerance)
 
+    def check_claim_all(self, screen_bgr, tolerance=40):
+        return self._pixel_matches(screen_bgr, self.claim_x, self.claim_y, self.claim_color, tolerance)
+
 
 # ── Pico HID ────────────────────────────────────────────────────────
 class _POINT(ctypes.Structure):
@@ -461,8 +480,6 @@ class PicoHID:
         except Exception:
             pass
 
-        # best-effort cursor verification — soft failure so remote-desktop
-        # touch-release jitter doesn't block startup
         try:
             sw = ctypes.windll.user32.GetSystemMetrics(0)
             sh = ctypes.windll.user32.GetSystemMetrics(1)
@@ -659,7 +676,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Fortnite Auto-Requeue v{CURRENT_VERSION}")
-        self.geometry("580x820")
+        self.geometry("580x880")
         self.configure(bg="#2b2b2b")
         self.bot_thread = None
 
@@ -760,6 +777,23 @@ class App(tk.Tk):
         self.pick_leave_btn = ttk.Button(lr, text="Pick", command=self.open_leave_picker)
         self.pick_leave_btn.pack(side="left", padx=(6, 0))
 
+        cr = tk.Frame(coords, bg="#2b2b2b")
+        cr.pack(fill="x", pady=3)
+        tk.Label(cr, text="Claim All:", bg="#2b2b2b", fg="white",
+                 font=("Segoe UI", 10), width=14, anchor="w").pack(side="left")
+        self.claim_x_var = tk.StringVar()
+        self.claim_y_var = tk.StringVar()
+        self.claim_r_var = tk.StringVar()
+        self.claim_g_var = tk.StringVar()
+        self.claim_b_var = tk.StringVar()
+        self._entry(cr, "X", self.claim_x_var, width=6)
+        self._entry(cr, "Y", self.claim_y_var, width=6)
+        self._entry(cr, "R", self.claim_r_var, width=4)
+        self._entry(cr, "G", self.claim_g_var, width=4)
+        self._entry(cr, "B", self.claim_b_var, width=4)
+        self.pick_claim_btn = ttk.Button(cr, text="Pick", command=self.open_claim_picker)
+        self.pick_claim_btn.pack(side="left", padx=(6, 0))
+
         stats_frame = tk.Frame(self, bg="#2b2b2b")
         stats_frame.pack(pady=10, fill="x", padx=20)
         self.status_label = ttk.Label(stats_frame, text="Status: Idle",
@@ -792,6 +826,9 @@ class App(tk.Tk):
         self.leave_x = 0
         self.leave_y = 0
         self.leave_color = [200, 200, 200]
+        self.claim_x = 0
+        self.claim_y = 0
+        self.claim_color = [200, 200, 200]
 
         self.load_config()
 
@@ -828,6 +865,11 @@ class App(tk.Tk):
         self.leave_r_var.set(str(self.leave_color[0]))
         self.leave_g_var.set(str(self.leave_color[1]))
         self.leave_b_var.set(str(self.leave_color[2]))
+        self.claim_x_var.set(str(self.claim_x))
+        self.claim_y_var.set(str(self.claim_y))
+        self.claim_r_var.set(str(self.claim_color[0]))
+        self.claim_g_var.set(str(self.claim_color[1]))
+        self.claim_b_var.set(str(self.claim_color[2]))
 
     def _read_fields(self):
         def _i(var, default=0):
@@ -848,6 +890,9 @@ class App(tk.Tk):
         self.leave_x = _i(self.leave_x_var)
         self.leave_y = _i(self.leave_y_var)
         self.leave_color = [_i(self.leave_r_var, 200), _i(self.leave_g_var, 200), _i(self.leave_b_var, 200)]
+        self.claim_x = _i(self.claim_x_var)
+        self.claim_y = _i(self.claim_y_var)
+        self.claim_color = [_i(self.claim_r_var, 200), _i(self.claim_g_var, 200), _i(self.claim_b_var, 200)]
 
     def open_health_picker(self):
         self.withdraw()
@@ -905,6 +950,20 @@ class App(tk.Tk):
         self._refresh_fields()
         self.auto_save()
 
+    def open_claim_picker(self):
+        self.withdraw()
+        CoordinatePicker(self, self.set_claim_picked, grab_color=True,
+                         hint="Click the 'Claim All' button on the post-match rewards screen")
+
+    def set_claim_picked(self, r):
+        self.deiconify()
+        self.claim_x = r["x"]
+        self.claim_y = r["y"]
+        if "r" in r:
+            self.claim_color = [r["r"], r["g"], r["b"]]
+        self._refresh_fields()
+        self.auto_save()
+
     def auto_save(self, *args):
         self._read_fields()
         try:
@@ -925,6 +984,9 @@ class App(tk.Tk):
                 "leave_x": self.leave_x,
                 "leave_y": self.leave_y,
                 "leave_color": self.leave_color,
+                "claim_x": self.claim_x,
+                "claim_y": self.claim_y,
+                "claim_color": self.claim_color,
             }
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(config, f, indent=2)
@@ -951,6 +1013,9 @@ class App(tk.Tk):
                 self.leave_x = config.get("leave_x", 0)
                 self.leave_y = config.get("leave_y", 0)
                 self.leave_color = config.get("leave_color", [200, 200, 200])
+                self.claim_x = config.get("claim_x", 0)
+                self.claim_y = config.get("claim_y", 0)
+                self.claim_color = config.get("claim_color", [200, 200, 200])
             except Exception as e:
                 print(f"Failed to load config: {e}")
 
@@ -978,6 +1043,7 @@ class App(tk.Tk):
             self.pick_map_btn.config(state="normal")
             self.pick_hamburger_btn.config(state="normal")
             self.pick_leave_btn.config(state="normal")
+            self.pick_claim_btn.config(state="normal")
             self.webhook_entry.config(state="normal")
             self.ping_cb.config(state="normal")
             self.com_dropdown.config(state="readonly")
@@ -1003,6 +1069,7 @@ class App(tk.Tk):
         self.pick_map_btn.config(state="disabled")
         self.pick_hamburger_btn.config(state="disabled")
         self.pick_leave_btn.config(state="disabled")
+        self.pick_claim_btn.config(state="disabled")
         self.webhook_entry.config(state="disabled")
         self.ping_cb.config(state="disabled")
         self.com_dropdown.config(state="disabled")
@@ -1013,6 +1080,7 @@ class App(tk.Tk):
             self.map_exit_x, self.map_exit_y, self.map_exit_color,
             self.hamburger_x, self.hamburger_y, self.hamburger_color,
             self.leave_x, self.leave_y, self.leave_color,
+            self.claim_x, self.claim_y, self.claim_color,
         )
         self.bot_thread.daemon = True
         self.bot_thread.start()
